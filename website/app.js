@@ -1,0 +1,454 @@
+const PRESETS = [
+  {
+    id: "samsung-s24-ultra",
+    name: "Samsung Galaxy S24 Ultra",
+    brand: "samsung",
+    model: "SM-S928B",
+    device: "e3q",
+    product: "e3qxxx",
+    hardware: "qcom",
+    soc: "Snapdragon 8 Gen 3 for Galaxy",
+    gpu: "Adreno (TM) 750",
+    release: "14",
+    sdk: 34,
+    buildId: "UP1A.231005.007",
+    incremental: "S928BXXU4AXK4",
+    tac8: "35982082",
+    iin6: "890141",
+    carrier: "T-Mobile",
+  },
+  {
+    id: "google-pixel-9-pro",
+    name: "Google Pixel 9 Pro",
+    brand: "google",
+    model: "Pixel 9 Pro",
+    device: "caiman",
+    product: "caiman",
+    hardware: "caiman",
+    soc: "Google Tensor G4",
+    gpu: "Mali-G715",
+    release: "15",
+    sdk: 35,
+    buildId: "AP3A.241105.008",
+    incremental: "12485168",
+    tac8: "35449118",
+    iin6: "890126",
+    carrier: "AT&T",
+  },
+  {
+    id: "oneplus-13",
+    name: "OnePlus 13",
+    brand: "OnePlus",
+    model: "CPH2655",
+    device: "OP5D0BL1",
+    product: "CPH2655",
+    hardware: "qcom",
+    soc: "Snapdragon 8 Elite",
+    gpu: "Adreno (TM) 830",
+    release: "15",
+    sdk: 35,
+    buildId: "AP3A.240905.015.A2",
+    incremental: "1731643778152",
+    tac8: "86741907",
+    iin6: "894430",
+    carrier: "Vodafone UK",
+  },
+  {
+    id: "asus-rog-phone-9-pro",
+    name: "ASUS ROG Phone 9 Pro",
+    brand: "asus",
+    model: "ASUS_AI2501",
+    device: "ASUS_AI2501",
+    product: "WW_AI2501",
+    hardware: "qcom",
+    soc: "Snapdragon 8 Elite",
+    gpu: "Adreno (TM) 830",
+    release: "15",
+    sdk: 35,
+    buildId: "AQ3A.240812.002",
+    incremental: "35.1810.1810.149",
+    tac8: "35512911",
+    iin6: "890124",
+    carrier: "T-Mobile",
+  },
+  {
+    id: "xiaomi-15-pro",
+    name: "Xiaomi 15 Pro",
+    brand: "Xiaomi",
+    model: "24101PNB7C",
+    device: "haotian",
+    product: "haotian",
+    hardware: "qcom",
+    soc: "Snapdragon 8 Elite",
+    gpu: "Adreno (TM) 830",
+    release: "15",
+    sdk: 35,
+    buildId: "AQ3A.240829.003",
+    incremental: "OS2.0.21.0.VOBCNXM",
+    tac8: "86392806",
+    iin6: "898600",
+    carrier: "China Mobile",
+  },
+  {
+    id: "sony-xperia-1-vi",
+    name: "Sony Xperia 1 VI",
+    brand: "Sony",
+    model: "XQ-EC54",
+    device: "pdx245",
+    product: "XQ-EC54_EEA",
+    hardware: "qcom",
+    soc: "Snapdragon 8 Gen 3",
+    gpu: "Adreno (TM) 750",
+    release: "14",
+    sdk: 34,
+    buildId: "69.0.A.2.50",
+    incremental: "069000A00200500399911583",
+    tac8: "35812490",
+    iin6: "894901",
+    carrier: "Telekom.de",
+  },
+  {
+    id: "nothing-phone-2",
+    name: "Nothing Phone (2)",
+    brand: "Nothing",
+    model: "A065",
+    device: "Pong",
+    product: "Pong",
+    hardware: "qcom",
+    soc: "Snapdragon 8+ Gen 1",
+    gpu: "Adreno (TM) 730",
+    release: "14",
+    sdk: 34,
+    buildId: "UP1A.231005.007",
+    incremental: "2410161430",
+    tac8: "35147820",
+    iin6: "894410",
+    carrier: "EE",
+  },
+  {
+    id: "samsung-tab-s9-ultra",
+    name: "Galaxy Tab S9 Ultra",
+    brand: "samsung",
+    model: "SM-X910",
+    device: "gts9uwifi",
+    product: "gts9uwifixx",
+    hardware: "qcom",
+    soc: "Snapdragon 8 Gen 2",
+    gpu: "Adreno (TM) 740",
+    release: "14",
+    sdk: 34,
+    buildId: "UP1A.231005.007",
+    incremental: "X910XXU4BXJ2",
+    tac8: "35660912",
+    iin6: "890126",
+    carrier: "Wi-Fi Tablet",
+  },
+];
+
+const MODULES = [
+  { id: "play-integrity-fix-asl", name: "PlayIntegrityFix (ASL Compat)", desc: "Verified boot & release prop sanitization", enabled: true },
+  { id: "zygisk-next-asl", name: "Zygisk Next (ASL Runtime)", desc: "Zygisk API v4 native loader", enabled: true },
+  { id: "shamiko-hide-asl", name: "Shamiko Hide Rules", desc: "Mount namespace isolation for DenyList", enabled: true },
+  { id: "lsposed-compat-asl", name: "LSPosed Framework", desc: "Systemless ART/Java hook layer", enabled: false },
+  { id: "bindhosts-asl", name: "BindHosts AdBlock", desc: "/system/etc/hosts systemless overlay", enabled: false },
+  { id: "gpu-unlock-120fps", name: "165 FPS & Vulkan Unlock", desc: "SurfaceFlinger high-refresh pacing", enabled: false },
+];
+
+const LEAK_TOKENS = ["goldfish", "ranchu", "qemu", "vbox", "bluestacks", "bstk", "nox", "ldplayer", "memu", "genymotion", "waydroid", "sdk_gphone", "generic_x86", "test-keys", "ro.debuggable=1", "ro.kernel.qemu=1"];
+
+function scanEmulatorLeaks(propsText) {
+  const found = [];
+  for (const rawLine of propsText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const lower = trimmed.toLowerCase();
+    const compact = lower.replace(/\s+/g, "");
+    const qemuDisabled = compact === "ro.kernel.qemu=0" || compact === "ro.boot.qemu=0";
+    for (const tok of LEAK_TOKENS) {
+      if (qemuDisabled && tok === "qemu") continue;
+      if (lower.includes(tok) && !found.includes(tok)) {
+        found.push(tok);
+      }
+    }
+  }
+  return found;
+}
+
+function luhnCheckDigit(prefix) {
+  let sum = 0;
+  let dbl = true;
+  for (let i = prefix.length - 1; i >= 0; i--) {
+    let d = Number(prefix[i]);
+    if (dbl) {
+      d *= 2;
+      if (d > 9) d -= 9;
+    }
+    sum += d;
+    dbl = !dbl;
+  }
+  return String((10 - (sum % 10)) % 10);
+}
+
+function genDigits(len) {
+  let out = "";
+  for (let i = 0; i < len; i++) out += String(Math.floor(Math.random() * 10));
+  return out;
+}
+
+function genImei(tac8) {
+  const base = tac8 + genDigits(6);
+  return base + luhnCheckDigit(base);
+}
+
+function genIccid(iin6) {
+  const base = iin6 + genDigits(12);
+  return base + luhnCheckDigit(base);
+}
+
+function genMac() {
+  const bytes = Array.from({ length: 6 }, () => Math.floor(Math.random() * 256));
+  bytes[0] = (bytes[0] & 0xfc) | 0x02;
+  return bytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(":");
+}
+
+function genHex(len) {
+  return Array.from({ length: len }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+}
+
+let state = {
+  presetIdx: 0,
+  brand: "",
+  model: "",
+  device: "",
+  product: "",
+  hardware: "",
+  soc: "",
+  gpu: "",
+  release: "",
+  sdk: 34,
+  buildId: "",
+  incremental: "",
+  carrier: "",
+  imei: "",
+  iccid: "",
+  mac: "",
+  aid: "",
+};
+
+function loadPreset(idx) {
+  state.presetIdx = idx;
+  const p = PRESETS[idx];
+  state.brand = p.brand;
+  state.model = p.model;
+  state.device = p.device;
+  state.product = p.product;
+  state.hardware = p.hardware;
+  state.soc = p.soc;
+  state.gpu = p.gpu;
+  state.release = p.release;
+  state.sdk = p.sdk;
+  state.buildId = p.buildId;
+  state.incremental = p.incremental;
+  state.carrier = p.carrier;
+  state.imei = genImei(p.tac8);
+  state.iccid = genIccid(p.iin6);
+  state.mac = genMac();
+  state.aid = genHex(16);
+  syncInputs();
+  renderAll();
+}
+
+function syncInputs() {
+  document.getElementById("in-brand").value = state.brand;
+  document.getElementById("in-model").value = state.model;
+  document.getElementById("in-device").value = state.device;
+  document.getElementById("in-hardware").value = state.hardware;
+  document.getElementById("in-soc").value = state.soc;
+  document.getElementById("in-gpu").value = state.gpu;
+  document.getElementById("in-release").value = state.release;
+  document.getElementById("in-build-id").value = state.buildId;
+  document.getElementById("in-imei").value = state.imei;
+  document.getElementById("in-iccid").value = state.iccid;
+  document.getElementById("in-mac").value = state.mac;
+  document.getElementById("in-aid").value = state.aid;
+}
+
+function readInputs() {
+  state.brand = document.getElementById("in-brand").value.trim();
+  state.model = document.getElementById("in-model").value.trim();
+  state.device = document.getElementById("in-device").value.trim();
+  state.hardware = document.getElementById("in-hardware").value.trim();
+  state.soc = document.getElementById("in-soc").value.trim();
+  state.gpu = document.getElementById("in-gpu").value.trim();
+  state.release = document.getElementById("in-release").value.trim();
+  state.buildId = document.getElementById("in-build-id").value.trim();
+  state.imei = document.getElementById("in-imei").value.trim();
+  state.iccid = document.getElementById("in-iccid").value.trim();
+  state.mac = document.getElementById("in-mac").value.trim();
+  state.aid = document.getElementById("in-aid").value.trim();
+}
+
+function renderAll() {
+  const preset = PRESETS[state.presetIdx];
+  const fp = `${state.brand}/${state.product}/${state.device}:${state.release}/${state.buildId}/${state.incremental}:user/release-keys`;
+  document.getElementById("out-fingerprint").textContent = fp;
+
+  const props = [
+    "# Generated by ASL Zero-Emulation Spoof Engine",
+    `ro.product.brand=${state.brand}`,
+    `ro.product.model=${state.model}`,
+    `ro.product.device=${state.device}`,
+    `ro.hardware=${state.hardware}`,
+    `ro.soc.model=${state.soc}`,
+    `ro.hardware.vulkan=${state.gpu}`,
+    `ro.build.version.release=${state.release}`,
+    `ro.build.id=${state.buildId}`,
+    `ro.build.fingerprint=${fp}`,
+    "ro.build.tags=release-keys",
+    "ro.build.type=user",
+    "ro.kernel.qemu=0",
+    "ro.debuggable=0",
+    "ro.secure=1",
+    `persist.asl.spoof.imei1=${state.imei}`,
+    `persist.asl.spoof.iccid=${state.iccid}`,
+    `persist.asl.spoof.wifi_mac=${state.mac}`,
+    `persist.asl.spoof.android_id=${state.aid}`,
+  ].join("\n");
+
+  document.getElementById("out-props").textContent = props;
+
+  const leaks = scanEmulatorLeaks(props);
+  const leakText = leaks.length === 0 ? "0 Emulator Leaks" : `${leaks.length} Leak(s): ${leaks.join(", ")}`;
+  document.getElementById("leak-badge-text").textContent = leakText;
+  const auditPill = document.getElementById("preview-audit-pill");
+  auditPill.textContent = leaks.length === 0 ? "PASS • 0 LEAKS" : `ALERT • ${leaks.length} LEAKS`;
+  auditPill.className = leaks.length === 0 ? "pill pill-green" : "pill pill-amber";
+  const phLeak = document.getElementById("ph-leak-status");
+  phLeak.textContent = leaks.length === 0 ? "✓ 0% Emulation • Clean Fingerprint" : `⚠ Leak detected (${leaks[0]})`;
+  phLeak.className = leaks.length === 0 ? "ph-badge-clean" : "ph-badge-clean ph-badge-warn";
+
+  // Modules
+  const enabledMods = MODULES.filter((m) => m.enabled);
+  const lowerdir = enabledMods.length
+    ? enabledMods.map((m) => `/var/lib/asl/modules/${m.id}`).join(":") + ":/var/lib/asl/rootfs"
+    : "/var/lib/asl/rootfs";
+  document.getElementById("out-lowerdir").textContent = lowerdir;
+
+  // ADB / Root / Shizuku RC
+  const adbOn = document.getElementById("chk-adb").checked;
+  const adbPort = document.getElementById("in-adb-port").value || "5555";
+  const wireless = document.getElementById("chk-wireless").checked;
+  const rootOn = document.getElementById("chk-root").checked;
+  const rootMode = document.getElementById("sel-root-mode").value;
+  const shizukuOn = document.getElementById("chk-shizuku").checked;
+  const shizukuAuto = document.getElementById("chk-shizuku-auto").checked;
+
+  const rc = [
+    "# Generated init.asl.rc",
+    "on early-init",
+    "    exec_start asl_early_bind",
+    "",
+    "on property:sys.boot_completed=1",
+    adbOn ? `    setprop service.adb.tcp.port ${adbPort}` : "    setprop service.adb.tcp.port -1",
+    adbOn && wireless ? "    setprop persist.adb.tls_server.enable 1" : "    setprop persist.adb.tls_server.enable 0",
+    adbOn ? "    start adbd" : "    stop adbd",
+    rootOn ? `    setprop persist.asl.root.mode ${rootMode}\n    start asl_sud` : "    stop asl_sud",
+    shizukuOn && shizukuAuto ? "    start asl_shizuku" : "    # Shizuku manual trigger",
+  ].join("\n");
+  document.getElementById("out-init-rc").textContent = rc;
+
+  // Phone mirror
+  document.getElementById("ph-carrier").textContent = `${state.carrier} 5G`;
+  document.getElementById("ph-badges").textContent = `${rootOn ? "#SU • " : ""}${shizukuOn ? "SHZ • " : ""}86%`;
+  document.getElementById("ph-device-name").textContent = preset.name;
+  document.getElementById("ph-soc").textContent = `${state.soc} • ${state.gpu}`;
+  document.getElementById("ph-model").textContent = state.model;
+  document.getElementById("ph-android").textContent = `${state.release} (SDK ${state.sdk})`;
+  document.getElementById("ph-imei").textContent = state.imei;
+  document.getElementById("ph-mac").textContent = state.mac;
+  document.getElementById("ph-mods").textContent = `${enabledMods.length} Active`;
+  document.getElementById("ph-adb").textContent = adbOn ? `127.0.0.1:${adbPort}` : "Disabled";
+
+  renderPresetButtons();
+  renderModuleList();
+}
+
+function renderPresetButtons() {
+  const grid = document.getElementById("preset-grid");
+  grid.innerHTML = "";
+  PRESETS.forEach((p, idx) => {
+    const btn = document.createElement("button");
+    btn.className = "preset-btn" + (idx === state.presetIdx ? " active" : "");
+    const title = document.createElement("strong");
+    title.textContent = p.name;
+    const sub = document.createElement("span");
+    sub.textContent = `${p.soc} • Android ${p.release}`;
+    btn.appendChild(title);
+    btn.appendChild(sub);
+    btn.onclick = () => loadPreset(idx);
+    grid.appendChild(btn);
+  });
+}
+
+function renderModuleList() {
+  const list = document.getElementById("module-list");
+  list.innerHTML = "";
+  MODULES.forEach((m) => {
+    const row = document.createElement("div");
+    row.className = "mod-row";
+    const left = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = m.name;
+    const desc = document.createElement("small");
+    desc.textContent = `${m.id} — ${m.desc}`;
+    left.appendChild(title);
+    left.appendChild(desc);
+    const chk = document.createElement("input");
+    chk.type = "checkbox";
+    chk.checked = m.enabled;
+    chk.onchange = () => {
+      m.enabled = chk.checked;
+      renderAll();
+    };
+    row.appendChild(left);
+    row.appendChild(chk);
+    list.appendChild(row);
+  });
+}
+
+document.querySelectorAll(".rail-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".rail-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".pane").forEach((p) => p.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById(`pane-${btn.dataset.pane}`).classList.add("active");
+  });
+});
+
+document.getElementById("btn-randomize").addEventListener("click", () => {
+  const p = PRESETS[state.presetIdx];
+  state.imei = genImei(p.tac8);
+  state.iccid = genIccid(p.iin6);
+  state.mac = genMac();
+  state.aid = genHex(16);
+  syncInputs();
+  renderAll();
+});
+
+[
+  "in-brand", "in-model", "in-device", "in-hardware", "in-soc", "in-gpu",
+  "in-release", "in-build-id", "in-imei", "in-iccid", "in-mac", "in-aid",
+  "chk-adb", "in-adb-port", "chk-wireless", "chk-root", "sel-root-mode",
+  "chk-hide-root", "chk-shizuku", "sel-shizuku-mode", "chk-shizuku-auto",
+].forEach((id) => {
+  document.getElementById(id).addEventListener("input", () => {
+    readInputs();
+    renderAll();
+  });
+  document.getElementById(id).addEventListener("change", () => {
+    readInputs();
+    renderAll();
+  });
+});
+
+loadPreset(0);

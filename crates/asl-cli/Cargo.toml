@@ -1,0 +1,22 @@
+[package]
+name = "asl-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asl"
+path = "src/main.rs"
+
+[dependencies]
+asl-adb-shizuku = { path = "../asl-adb-shizuku" }
+asl-core = { path = "../asl-core" }
+asl-ffi = { path = "../asl-ffi" }
+asl-runtime = { path = "../asl-runtime" }
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

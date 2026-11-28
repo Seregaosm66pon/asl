@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASL — Android Subsystem for Linux | 0% Emulation Native Runtime</title>
+  <meta name="description" content="Android Subsystem for Linux (ASL): zero-emulation Rust + C++20 native Android container runtime with BlueStacks-style UI, full device spoofing, Magisk/KernelSU/Zygisk modules, and ADB/Root/Shizuku controls." />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container nav-row">
+      <a class="brand" href="#top">
+        <span class="brand-badge">ASL</span>
+        <span class="brand-text">
+          <strong>Android Subsystem for Linux</strong>
+          <small>0% EMULATION • RUST + C++20</small>
+        </span>
+      </a>
+      <nav class="nav-links">
+        <a href="#studio">Interactive Studio</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#comparison">0% Emulation</a>
+        <a href="#cli">CLI &amp; Build</a>
+        <a class="btn btn-sm btn-primary" href="https://github.com/Seregaosm66pon/asl" target="_blank" rel="noopener">GitHub Repo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <div class="pill-row">
+            <span class="pill pill-cyan">0% CPU Emulation</span>
+            <span class="pill pill-green">Namespaces + BinderFS + Wayland</span>
+            <span class="pill pill-blue">Full Hardware Spoof</span>
+          </div>
+          <h1>Native Android on Linux.<br /><span class="gradient-text">Zero Virtualization Tax.</span></h1>
+          <p class="lead">
+            ASL runs architecture-matched Android directly on your Linux host kernel with isolated PID/Mount/Net/User namespaces,
+            <code>binderfs</code> IPC, DMA-BUF Wayland rendering, full OEM device spoofing, Magisk/KernelSU/Zygisk overlay modules,
+            and one-click ADB, Root, and Shizuku orchestration — wrapped in a BlueStacks-inspired desktop studio.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#studio">Launch Interactive Configurator</a>
+            <a class="btn btn-ghost" href="#cli">Build from Source</a>
+          </div>
+          <div class="hero-stats">
+            <div class="stat-box">
+              <strong>0%</strong>
+              <span>QEMU / Binary Translation</span>
+            </div>
+            <div class="stat-box">
+              <strong>8 Crates + C++20</strong>
+              <span>Systems Stack</span>
+            </div>
+            <div class="stat-box">
+              <strong>8 Flagship Presets</strong>
+              <span>+ Full Custom Spoof</span>
+            </div>
+            <div class="stat-box">
+              <strong>165 Hz</strong>
+              <span>Wayland DMA-BUF Target</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hero-card">
+          <div class="terminal-header">
+            <span class="dot red"></span><span class="dot amber"></span><span class="dot green"></span>
+            <span class="terminal-title">asl doctor &amp;&amp; asl instance prepare s24-ultra-main</span>
+          </div>
+          <pre class="terminal-body"><code><span class="cmd">$</span> asl doctor
+ASL Native Runtime: asl-native/0.1.0 (C++20 Zero-Emulation Runtime)
+Host Arch:          x86_64 | aarch64 (must match guest ABI)
+Namespaces:         CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWUSER
+Binder IPC:         /dev/binderfs/binder-control (per-instance binder/hwbinder/vndbinder)
+Graphics:           Wayland DMA-BUF + Host Vulkan Passthrough (/dev/dri/renderD128)
+Emulator Leaks:     <span class="ok">0 findings (goldfish/ranchu/qemu/test-keys clean)</span>
+
+<span class="cmd">$</span> asl settings root --instance s24-ultra-main --enabled true --mode kernel-su-native
+<span class="cmd">$</span> asl settings shizuku --instance s24-ultra-main --enabled true --mode root-backed
+<span class="cmd">$</span> asl-ui  <span class="muted"># Launches BlueStacks-style desktop workspace</span></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="studio" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Interactive BlueStacks-Style Control Studio</h2>
+          <p>Test-drive ASL's Device Spoofer, Luhn IMEI/ICCID generator, Magisk/KernelSU module stack, and ADB/Root/Shizuku script synthesis right in your browser.</p>
+        </div>
+
+        <div class="studio-shell">
+          <aside class="studio-rail">
+            <div class="rail-title">ASL Studio</div>
+            <button class="rail-btn active" data-pane="spoof">🛡 Device Spoofer</button>
+            <button class="rail-btn" data-pane="modules">🧩 Overlay Modules</button>
+            <button class="rail-btn" data-pane="control">⚙ ADB / Root / Shizuku</button>
+            <button class="rail-btn" data-pane="preview">📄 Synthesized Props</button>
+            <div class="rail-status">
+              <span class="status-dot"></span>
+              <span id="leak-badge-text">0 Emulator Leaks</span>
+            </div>
+          </aside>
+
+          <div class="studio-main">
+            <div class="pane active" id="pane-spoof">
+              <div class="pane-head">
+                <h3>Device Preset &amp; Custom Hardware Spoof</h3>
+                <button class="btn btn-sm btn-primary" id="btn-randomize">🎲 Randomize IMEI / MAC / IDs</button>
+              </div>
+              <div class="preset-grid" id="preset-grid"></div>
+
+              <div class="form-grid">
+                <label>Brand <input id="in-brand" type="text" /></label>
+                <label>Model <input id="in-model" type="text" /></label>
+                <label>Device <input id="in-device" type="text" /></label>
+                <label>Hardware <input id="in-hardware" type="text" /></label>
+                <label>SoC Model <input id="in-soc" type="text" /></label>
+                <label>GPU Renderer <input id="in-gpu" type="text" /></label>
+                <label>Android Release <input id="in-release" type="text" /></label>
+                <label>Build ID <input id="in-build-id" type="text" /></label>
+                <label>IMEI 1 (Luhn Valid) <input id="in-imei" type="text" /></label>
+                <label>ICCID (Luhn Valid) <input id="in-iccid" type="text" /></label>
+                <label>Wi-Fi MAC <input id="in-mac" type="text" /></label>
+                <label>Android ID (16 hex) <input id="in-aid" type="text" /></label>
+              </div>
+              <div class="fingerprint-bar">
+                <span>ro.build.fingerprint:</span>
+                <code id="out-fingerprint"></code>
+              </div>
+            </div>
+
+            <div class="pane" id="pane-modules">
+              <div class="pane-head">
+                <h3>Magisk / KernelSU / Zygisk Overlay Stack</h3>
+                <span class="muted-note">Ordered top-to-bottom for Linux OverlayFS <code>lowerdir</code></span>
+              </div>
+              <div class="module-list" id="module-list"></div>
+              <div class="fingerprint-bar">
+                <span>OverlayFS lowerdir:</span>
+                <code id="out-lowerdir"></code>
+              </div>
+            </div>
+
+            <div class="pane" id="pane-control">
+              <div class="pane-head">
+                <h3>ADB, Root &amp; Shizuku Service Matrix</h3>
+              </div>
+              <div class="control-cols">
+                <div class="ctrl-card">
+                  <h4>ADB Bridge</h4>
+                  <label class="toggle"><input type="checkbox" id="chk-adb" checked /> Enable ADB TCP</label>
+                  <label>TCP Port <input type="number" id="in-adb-port" value="5555" min="1024" max="65535" /></label>
+                  <label class="toggle"><input type="checkbox" id="chk-wireless" checked /> Wireless Debugging</label>
+                </div>
+                <div class="ctrl-card">
+                  <h4>Root Access</h4>
+                  <label class="toggle"><input type="checkbox" id="chk-root" checked /> Enable Root (su)</label>
+                  <label>Engine
+                    <select id="sel-root-mode">
+                      <option value="kernelsu_native">KernelSU Native</option>
+                      <option value="magisk_daemon">Magisk Daemon</option>
+                      <option value="asl_su_bridge">ASL su Bridge</option>
+                    </select>
+                  </label>
+                  <label class="toggle"><input type="checkbox" id="chk-hide-root" checked /> Hide Root (Mount NS)</label>
+                </div>
+                <div class="ctrl-card">
+                  <h4>Shizuku Bridge</h4>
+                  <label class="toggle"><input type="checkbox" id="chk-shizuku" checked /> Enable Shizuku</label>
+                  <label>Startup Mode
+                    <select id="sel-shizuku-mode">
+                      <option value="root_backed">Root-Backed (Instant)</option>
+                      <option value="adb_backed">ADB-Backed Bridge</option>
+                    </select>
+                  </label>
+                  <label class="toggle"><input type="checkbox" id="chk-shizuku-auto" checked /> Auto-Start on Boot</label>
+                </div>
+              </div>
+              <pre class="code-box" id="out-init-rc"></pre>
+            </div>
+
+            <div class="pane" id="pane-preview">
+              <div class="pane-head">
+                <h3>Synthesized Runtime Artifacts &amp; Leak Audit</h3>
+                <span class="pill pill-green" id="preview-audit-pill">PASS • 0 LEAKS</span>
+              </div>
+              <pre class="code-box" id="out-props"></pre>
+            </div>
+          </div>
+
+          <aside class="studio-phone">
+            <div class="phone-bezel">
+              <div class="phone-status">
+                <span id="ph-carrier">T-Mobile 5G</span>
+                <span id="ph-badges">#SU • SHZ • 86%</span>
+              </div>
+              <div class="phone-screen">
+                <div class="ph-title" id="ph-device-name">Samsung Galaxy S24 Ultra</div>
+                <div class="ph-sub" id="ph-soc">Snapdragon 8 Gen 3 • Adreno (TM) 750</div>
+                <div class="ph-kv"><span>Model</span><strong id="ph-model">SM-S928B</strong></div>
+                <div class="ph-kv"><span>Android</span><strong id="ph-android">14 (SDK 34)</strong></div>
+                <div class="ph-kv"><span>IMEI 1</span><strong id="ph-imei">-</strong></div>
+                <div class="ph-kv"><span>Wi-Fi MAC</span><strong id="ph-mac">-</strong></div>
+                <div class="ph-kv"><span>Modules</span><strong id="ph-mods">3 Active</strong></div>
+                <div class="ph-kv"><span>ADB Port</span><strong id="ph-adb">127.0.0.1:5555</strong></div>
+                <div class="ph-badge-clean" id="ph-leak-status">✓ 0% Emulation • Clean Fingerprint</div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Rust + C++20 Native Subsystem Stack</h2>
+          <p>Clean separation between low-level Linux syscall &amp; hardware synthesis (C++20) and orchestration, spoofing, modules, CLI, and BlueStacks-style UI (Rust).</p>
+        </div>
+        <div class="arch-grid">
+          <div class="arch-card">
+            <h3><code>asl_native</code> (C++20)</h3>
+            <p>Direct Linux <code>unshare</code>, <code>pivot_root</code>, <code>binderfs</code> ioctls, <code>cgroup v2</code> limits, Luhn IMEI/ICCID math, <code>/proc/cpuinfo</code> &amp; <code>/proc/meminfo</code> generators, emulator-leak scanner, and IMU/GPS simulation.</p>
+          </div>
+          <div class="arch-card">
+            <h3><code>asl-spoof</code> + <code>asl-ffi</code></h3>
+            <p>Zero-leak RAII FFI wrappers driving 8 OEM flagship/gaming/tablet profiles and full custom identity randomization without exposing goldfish, ranchu, qemu, or test-keys.</p>
+          </div>
+          <div class="arch-card">
+            <h3><code>asl-modules</code></h3>
+            <p>Safe ZIP &amp; folder importer with ZipSlip traversal blocking, <code>module.prop</code> parsing, built-in compat templates (PIF, Zygisk, Shamiko, LSPosed, BindHosts, 165FPS), and OverlayFS conflict detection.</p>
+          </div>
+          <div class="arch-card">
+            <h3><code>asl-adb-shizuku</code> &amp; <code>asl-ui</code></h3>
+            <p>Generates Android <code>init.asl.rc</code>, <code>su_policy.json</code>, and Shizuku starters; hosts host-side ADB commands and renders the <code>egui/eframe</code> BlueStacks-style control studio.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="comparison" class="section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Why 0% Emulation Matters</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>ASL (Native Linux)</th>
+                <th>QEMU / AVD</th>
+                <th>VM-Based Emulators</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>CPU Execution</td>
+                <td><strong>100% Native Host ISA (0% Emulation)</strong></td>
+                <td>QEMU Dynamic Translation</td>
+                <td>Hypervisor / VirtualBox VM</td>
+              </tr>
+              <tr>
+                <td>IPC &amp; Memory</td>
+                <td>Host Kernel <code>binderfs</code> + <code>memfd</code></td>
+                <td>Virtual VirtIO Serial</td>
+                <td>Guest Kernel + VM Bridge</td>
+              </tr>
+              <tr>
+                <td>Graphics</td>
+                <td>Wayland DMA-BUF + Host Vulkan</td>
+                <td>SwiftShader / VirGL</td>
+                <td>ANGLE / Translated OpenGL</td>
+              </tr>
+              <tr>
+                <td>Device Spoofing</td>
+                <td>Full Build, <code>/proc</code>, Battery, IMEI, MAC, Sensors</td>
+                <td><code>sdk_gphone</code> / <code>ranchu</code></td>
+                <td>Partial model/IMEI</td>
+              </tr>
+              <tr>
+                <td>Modules &amp; Shizuku</td>
+                <td>OverlayFS Magisk/KSU/Zygisk + Built-in Shizuku</td>
+                <td>Manual Root Script</td>
+                <td>Legacy root toggle only</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="cli" class="section section-alt">
+      <div class="container">
+        <div class="section-head">
+          <h2>Build &amp; Run ASL</h2>
+        </div>
+        <div class="cli-grid">
+          <pre class="code-box"><code>git clone https://github.com/Seregaosm66pon/asl.git
+cd asl
+
+# Build &amp; test C++20 native runtime
+cmake -S . -B cpp/build
+cmake --build cpp/build --config Release
+ctest --test-dir cpp/build -C Release --output-on-failure
+
+# Build &amp; test all 8 Rust crates + BlueStacks-style UI
+cargo test --workspace
+cargo run -p asl-cli -- doctor
+cargo run -p asl-ui</code></pre>
+          <pre class="code-box"><code># CLI quick workflow
+asl instance create rog --name "ROG 9 Pro" --preset asus-rog-phone-9-pro
+asl module install-builtin play-integrity-fix-asl
+asl module enable rog play-integrity-fix-asl
+asl spoof randomize rog --seed 2026
+asl spoof audit rog
+asl settings adb --instance rog --enabled true --port 5555
+asl settings root --instance rog --enabled true --mode kernel-su-native
+asl settings shizuku --instance rog --enabled true --mode root-backed
+asl instance prepare rog</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-row">
+      <span>ASL — Android Subsystem for Linux • Apache-2.0 License</span>
+      <a href="https://github.com/Seregaosm66pon/asl" target="_blank" rel="noopener">github.com/Seregaosm66pon/asl</a>
+    </div>
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

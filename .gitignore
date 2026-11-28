@@ -1,0 +1,29 @@
+# Build artifacts
+/target/
+/build/
+/cpp/build/
+*.exe
+*.obj
+*.o
+*.a
+*.so
+*.dll
+*.dylib
+*.pdb
+*.lib
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local ASL runtime/test state
+.asl-data/
+*.tmp
+
+# Vercel / Web local artifacts
+website/.vercel/
+node_modules/

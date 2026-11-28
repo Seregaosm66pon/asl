@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/asl-ffi",
+    "crates/asl-core",
+    "crates/asl-spoof",
+    "crates/asl-modules",
+    "crates/asl-adb-shizuku",
+    "crates/asl-runtime",
+    "crates/asl-cli",
+    "crates/asl-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Seregaosm66pon"]
+repository = "https://github.com/Seregaosm66pon/asl"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+clap = { version = "4.5", features = ["derive"] }
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
+uuid = { version = "1.11", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+cc = "1.2"
+eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+egui = "0.29"
+tempfile = "3.14"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

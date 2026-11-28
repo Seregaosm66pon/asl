@@ -1,0 +1,24 @@
+[package]
+name = "asl-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "asl-ui"
+path = "src/main.rs"
+
+[dependencies]
+asl-adb-shizuku = { path = "../asl-adb-shizuku" }
+asl-core = { path = "../asl-core" }
+asl-ffi = { path = "../asl-ffi" }
+asl-modules = { path = "../asl-modules" }
+asl-runtime = { path = "../asl-runtime" }
+asl-spoof = { path = "../asl-spoof" }
+eframe.workspace = true
+egui.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
