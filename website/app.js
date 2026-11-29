@@ -338,6 +338,10 @@ function renderAll() {
   const leaks = scanEmulatorLeaks(props);
   const leakText = leaks.length === 0 ? "0 Emulator Leaks" : `${leaks.length} Leak(s): ${leaks.join(", ")}`;
   document.getElementById("leak-badge-text").textContent = leakText;
+  const statusDot = document.querySelector(".rail-status .status-dot");
+  if (statusDot) {
+    statusDot.classList.toggle("warn", leaks.length > 0);
+  }
   const auditPill = document.getElementById("preview-audit-pill");
   auditPill.textContent = leaks.length === 0 ? "PASS • 0 LEAKS" : `ALERT • ${leaks.length} LEAKS`;
   auditPill.className = leaks.length === 0 ? "pill pill-green" : "pill pill-amber";
@@ -361,7 +365,14 @@ function renderAll() {
   const rootMode = document.getElementById("sel-root-mode").value;
   const hideRoot = document.getElementById("chk-hide-root").checked;
   const shizukuOn = document.getElementById("chk-shizuku").checked;
+  const shizukuMode = document.getElementById("sel-shizuku-mode").value;
   const shizukuAuto = document.getElementById("chk-shizuku-auto").checked;
+
+  const shizukuBlock = !shizukuOn
+    ? "    setprop persist.asl.shizuku.mode disabled\n    stop asl_shizuku"
+    : shizukuMode === "adb_backed"
+      ? `    setprop persist.asl.shizuku.mode adb_backed\n    # ADB trigger: adb -s 127.0.0.1:${adbPort} shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh${shizukuAuto ? "\n    start asl_shizuku" : ""}`
+      : `    setprop persist.asl.shizuku.mode root_backed\n${shizukuAuto ? "    start asl_shizuku" : "    # Shizuku manual root trigger"}`;
 
   const rc = [
     "# Generated init.asl.rc",
@@ -375,7 +386,7 @@ function renderAll() {
     rootOn
       ? `    setprop persist.asl.root.mode ${rootMode}\n    setprop persist.asl.hide.mount_ns ${hideRoot ? "1" : "0"}\n    start asl_sud`
       : "    stop asl_sud",
-    shizukuOn && shizukuAuto ? "    start asl_shizuku" : "    # Shizuku manual trigger",
+    shizukuBlock,
   ].join("\n");
   document.getElementById("out-init-rc").textContent = rc;
 
@@ -384,8 +395,9 @@ function renderAll() {
   const displayTitle = isCustomName
     ? `${state.brand || "Custom"} ${state.model || "Device"}`.trim()
     : preset.name;
+  const shizukuBadge = !shizukuOn ? "" : shizukuMode === "adb_backed" ? "SHZ(ADB) • " : "SHZ • ";
   document.getElementById("ph-carrier").textContent = `${state.carrier} 5G`;
-  document.getElementById("ph-badges").textContent = `${rootOn ? (hideRoot ? "#SU(H) • " : "#SU • ") : ""}${shizukuOn ? "SHZ • " : ""}86%`;
+  document.getElementById("ph-badges").textContent = `${rootOn ? (hideRoot ? "#SU(H) • " : "#SU • ") : ""}${shizukuBadge}86%`;
   document.getElementById("ph-device-name").textContent = displayTitle;
   document.getElementById("ph-soc").textContent = `${state.soc} • ${state.gpu}`;
   document.getElementById("ph-model").textContent = state.model;

@@ -417,6 +417,32 @@ impl AslEngine {
             return Err(RuntimeError::SpoofProfileNotFound(id.to_string()));
         }
         self.save_custom_spoofs(&custom)?;
+
+        let fallback_id = "samsung-s24-ultra";
+        let fallback_release = find_preset(fallback_id)
+            .map(|p| p.build.android_release)
+            .unwrap_or_else(|| "14".to_string());
+        let mut all_instances = self.list_instances()?;
+        let mut dirty = false;
+        let mut reverted_ids = Vec::new();
+        for inst in &mut all_instances {
+            if inst.spoof_profile_id == id {
+                inst.spoof_profile_id = fallback_id.to_string();
+                inst.android_version = fallback_release.clone();
+                inst.updated_at = Utc::now();
+                reverted_ids.push(inst.id.clone());
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.save_instances(&all_instances)?;
+            for inst_id in reverted_ids {
+                let _ = self.append_log(
+                    &inst_id,
+                    &format!("Custom spoof '{id}' deleted; reverted instance to '{fallback_id}'"),
+                );
+            }
+        }
         Ok(())
     }
 
@@ -981,5 +1007,18 @@ mod tests {
         let rep1 = engine.stage_or_install_apk("tab-s9", &src_apk).unwrap();
         let rep2 = engine.stage_or_install_apk("tab-s9", &rep1.staged_path).unwrap();
         assert_eq!(fs::read(&rep2.staged_path).unwrap(), b"PK\x03\x04dummy-apk-payload");
+
+        // Deleting a custom spoof profile referenced by multiple instances reverts them safely
+        let (_, custom) = engine.randomize_instance_spoof_ids("tab-s9", 99).unwrap();
+        let custom_clone = engine
+            .clone_instance("tab-s9", "tab-custom-clone", "Tab Custom Clone")
+            .unwrap();
+        assert_eq!(custom_clone.spoof_profile_id, custom.id);
+        engine.delete_custom_spoof_profile(&custom.id).unwrap();
+        let reverted_main = engine.get_instance("tab-s9").unwrap();
+        let reverted_clone = engine.get_instance("tab-custom-clone").unwrap();
+        assert_eq!(reverted_main.spoof_profile_id, "samsung-s24-ultra");
+        assert_eq!(reverted_clone.spoof_profile_id, "samsung-s24-ultra");
+        assert!(engine.prepare_runtime("tab-custom-clone").is_ok());
     }
 }

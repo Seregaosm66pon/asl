@@ -201,7 +201,8 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); line-height: 1.1; margin: 0 0 16px; }
   align-items: center;
   gap: 8px;
 }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); flex-shrink: 0; }
+.status-dot.warn { background: var(--amber); }
 
 .studio-main {
   background: var(--card);
