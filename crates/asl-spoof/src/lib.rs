@@ -326,11 +326,11 @@ impl SpoofProfile {
         self.radio.imei1 = generate_imei_from_tac(&self.radio.tac8, seed)?;
         self.radio.imei2 = generate_imei_from_tac(&self.radio.tac8, seed.wrapping_add(7919))?;
         self.radio.iccid = generate_iccid(&self.radio.iin6, seed ^ 0x4433)?;
-        let m_len = self.radio.mcc_mnc.len().clamp(5, 6);
+        let suffix_len = 15usize.saturating_sub(self.radio.mcc_mnc.len());
         self.radio.imsi = format!(
             "{}{}",
             self.radio.mcc_mnc,
-            gen_digits(seed ^ 0x5521, 15usize.saturating_sub(m_len), false)
+            gen_digits(seed ^ 0x5521, suffix_len, false)
         );
         self.radio.wifi_mac = gen_unicast_mac(seed ^ 0x1001);
         self.radio.bt_mac = gen_unicast_mac(seed ^ 0x2002);
@@ -462,6 +462,7 @@ impl SpoofProfile {
 
     pub fn validate(&self, arch: HostArch, cores: u32, ram_mb: u64) -> Result<(), SpoofError> {
         let required_fields = [
+            ("name", self.name.as_str()),
             ("build.brand", self.build.brand.as_str()),
             ("build.manufacturer", self.build.manufacturer.as_str()),
             ("build.model", self.build.model.as_str()),
@@ -474,6 +475,8 @@ impl SpoofProfile {
             ("build.incremental", self.build.incremental.as_str()),
             ("build.build_type", self.build.build_type.as_str()),
             ("build.build_tags", self.build.build_tags.as_str()),
+            ("gpu.gl_vendor", self.gpu.gl_vendor.as_str()),
+            ("gpu.gl_renderer", self.gpu.gl_renderer.as_str()),
             ("ids.serialno", self.ids.serialno.as_str()),
         ];
         for (field, val) in required_fields {
@@ -491,6 +494,16 @@ impl SpoofProfile {
         }
         if self.radio.iin6.len() != 6 || !self.radio.iin6.bytes().all(|b| b.is_ascii_digit()) {
             return Err(SpoofError::Validation("radio.iin6 must be exactly 6 ASCII digits".into()));
+        }
+        if !(5..=6).contains(&self.radio.mcc_mnc.len())
+            || !self.radio.mcc_mnc.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(SpoofError::Validation("radio.mcc_mnc must be 5 or 6 ASCII digits".into()));
+        }
+        if !(14..=15).contains(&self.radio.imsi.len())
+            || !self.radio.imsi.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(SpoofError::Validation("radio.imsi must be 14 or 15 ASCII digits".into()));
         }
         if !validate_imei_luhn(&self.radio.imei1) {
             return Err(SpoofError::Validation(format!("IMEI1 failed Luhn validation: {}", self.radio.imei1)));
@@ -583,14 +596,36 @@ impl SpoofProfile {
 }
 
 pub fn render_resetprop_from_props(props: &str) -> String {
-    let mut out = String::from("#!/system/bin/sh\n# ASL post-fs-data resetprop injection\n");
+    let mut out = String::from(
+        "#!/system/bin/sh\n\
+         # ASL post-fs-data resetprop injection\n\
+         RESETPROP=\"$(command -v resetprop 2>/dev/null || true)\"\n\
+         if [ -z \"$RESETPROP\" ]; then\n\
+             for cand in /vendor/bin/resetprop /system/bin/resetprop /data/adb/ksu/bin/resetprop /data/adb/magisk/resetprop; do\n\
+                 if [ -x \"$cand\" ]; then\n\
+                     RESETPROP=\"$cand\"\n\
+                     break\n\
+                 fi\n\
+             done\n\
+         fi\n\
+         apply_prop() {\n\
+             if [ -n \"$RESETPROP\" ]; then\n\
+                 \"$RESETPROP\" -n \"$1\" \"$2\" 2>/dev/null || true\n\
+             else\n\
+                 case \"$1\" in\n\
+                     ro.*) ;;\n\
+                     *) setprop \"$1\" \"$2\" 2>/dev/null || true ;;\n\
+                 esac\n\
+             fi\n\
+         }\n",
+    );
     for line in props.lines() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
             let escaped = v.replace('\'', "'\\''");
-            out.push_str(&format!("resetprop -n '{k}' '{escaped}' 2>/dev/null || true\n"));
+            out.push_str(&format!("apply_prop '{k}' '{escaped}'\n"));
         }
     }
     out
@@ -1120,5 +1155,11 @@ mod tests {
         let mut bad_lat = p.clone();
         bad_lat.sensor.latitude_deg = 95.0;
         assert!(matches!(bad_lat.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
+        let mut bad_name = p.clone();
+        bad_name.name = "   ".into();
+        assert!(matches!(bad_name.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
+        let mut bad_mac = p.clone();
+        bad_mac.radio.wifi_mac = "00:00:00:00:00:00".into();
+        assert!(matches!(bad_mac.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
     }
 }

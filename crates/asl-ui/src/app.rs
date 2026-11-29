@@ -195,6 +195,13 @@ impl AslDesktopApp {
                 .unwrap_or_default();
         }
         self.profiles = self.engine.list_spoof_profiles().unwrap_or_default();
+        if !self.profiles.iter().any(|p| p.id == self.new_inst_preset) {
+            self.new_inst_preset = self
+                .profiles
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| "samsung-s24-ultra".into());
+        }
         self.modules = self.engine.list_modules().unwrap_or_default();
         self.catalog = self.engine.catalog_modules();
         self.sync_selected_instance_views();
@@ -263,6 +270,71 @@ impl AslDesktopApp {
 
     fn set_err(&mut self, msg: impl Into<String>) {
         self.status_banner = (false, msg.into());
+    }
+
+    fn randomize_draft_and_apply(&mut self, inst: &InstanceConfig) {
+        if let Some(mut draft) = self.spoof_draft.clone() {
+            let shared_with_other = self
+                .instances
+                .iter()
+                .any(|other| other.id != inst.id && other.spoof_profile_id == draft.id);
+            if draft.is_preset || shared_with_other {
+                let base_id = format!("custom-{}", inst.id);
+                let unique_id = if self
+                    .instances
+                    .iter()
+                    .any(|other| other.id != inst.id && other.spoof_profile_id == base_id)
+                {
+                    let mut idx = 2usize;
+                    loop {
+                        let cand = format!("{base_id}-{idx}");
+                        if !self
+                            .instances
+                            .iter()
+                            .any(|other| other.id != inst.id && other.spoof_profile_id == cand)
+                        {
+                            break cand;
+                        }
+                        idx += 1;
+                    }
+                } else {
+                    base_id
+                };
+                draft = draft.to_custom(unique_id, format!("{} ({})", draft.name, inst.name));
+            }
+            if let Err(e) = draft.randomize_identifiers(self.tick_ms) {
+                self.set_err(e.to_string());
+                return;
+            }
+            let _ = draft.recompute_fingerprint();
+            self.spoof_draft = Some(draft.clone());
+            self.refresh_spoof_preview();
+            match self.engine.save_custom_spoof_profile(draft) {
+                Ok(saved) => {
+                    if let Err(e) = self.engine.apply_spoof_to_instance(&inst.id, &saved.id, false) {
+                        self.set_err(e.to_string());
+                    } else {
+                        self.refresh_all();
+                        self.set_ok(format!(
+                            "Randomized IDs -> IMEI1 {}, MAC {}",
+                            saved.radio.imei1, saved.radio.wifi_mac
+                        ));
+                    }
+                }
+                Err(e) => self.set_err(e.to_string()),
+            }
+        } else {
+            match self.engine.randomize_instance_spoof_ids(&inst.id, self.tick_ms) {
+                Ok((_, p)) => {
+                    self.refresh_all();
+                    self.set_ok(format!(
+                        "Randomized IDs -> IMEI1 {}, MAC {}",
+                        p.radio.imei1, p.radio.wifi_mac
+                    ));
+                }
+                Err(e) => self.set_err(e.to_string()),
+            }
+        }
     }
 
     pub fn select_instance(&mut self, id: &str) {
@@ -371,13 +443,17 @@ impl AslDesktopApp {
                             );
                         });
                     ui.add_space(6.0);
-                    let wide = ctx.screen_rect().width() >= 1240.0;
+                    let wide = ctx.screen_rect().width() >= 1260.0;
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Android Subsystem for Linux")
-                                .strong()
-                                .size(13.5)
-                                .color(TEXT_PRIMARY),
+                            RichText::new(if wide {
+                                "Android Subsystem for Linux"
+                            } else {
+                                "ASL Native"
+                            })
+                            .strong()
+                            .size(13.5)
+                            .color(TEXT_PRIMARY),
                         );
                         if wide {
                             ui.label(
@@ -388,12 +464,14 @@ impl AslDesktopApp {
                         }
                     });
 
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(6.0);
 
                     // Active instance dropdown
-                    ui.label(RichText::new("Instance:").color(TEXT_MUTED).size(12.0));
+                    if wide {
+                        ui.label(RichText::new("Instance:").color(TEXT_MUTED).size(12.0));
+                    }
                     let current_label = self
                         .current_instance()
                         .map(|i| format!("{} ({})", i.name, i.arch.as_str()))
@@ -401,7 +479,7 @@ impl AslDesktopApp {
                     let mut newly_selected: Option<String> = None;
                     egui::ComboBox::from_id_salt("top_inst_select")
                         .selected_text(current_label)
-                        .width(if wide { 210.0 } else { 165.0 })
+                        .width(if wide { 210.0 } else { 155.0 })
                         .show_ui(ui, |ui| {
                             for inst in &self.instances {
                                 if ui
@@ -420,7 +498,7 @@ impl AslDesktopApp {
                     }
 
                     if let Some(inst) = self.current_instance().cloned() {
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         let (dot_col, state_txt) = match inst.state {
                             InstanceState::Running => (STATUS_GREEN, "RUNNING"),
                             InstanceState::Starting => (STATUS_AMBER, "BOOTING"),
@@ -429,11 +507,13 @@ impl AslDesktopApp {
                             InstanceState::Stopped => (TEXT_MUTED, "READY"),
                         };
                         badge(ui, state_txt, dot_col);
-                        badge(
-                            ui,
-                            &format!("{}C / {}GB", inst.cpu_cores, inst.memory_mb / 1024),
-                            BG_CARD_ALT,
-                        );
+                        if wide {
+                            badge(
+                                ui,
+                                &format!("{}C / {}GB", inst.cpu_cores, inst.memory_mb / 1024),
+                                BG_CARD_ALT,
+                            );
+                        }
                         if inst.adb.enabled {
                             badge(ui, &format!("ADB :{}", inst.adb.port), ACCENT_BLUE);
                         }
@@ -441,7 +521,7 @@ impl AslDesktopApp {
                             badge(ui, "ROOT", STATUS_GREEN);
                         }
                         if inst.shizuku.enabled {
-                            badge(ui, "SHIZUKU", ACCENT_CYAN);
+                            badge(ui, if wide { "SHIZUKU" } else { "SHZ" }, ACCENT_CYAN);
                         }
                     }
 
@@ -669,32 +749,34 @@ impl AslDesktopApp {
                                 ui.add_space(6.0);
                             }
 
-                            // Android Screen Content (bounded so bottom nav bar never overflows bezel)
+                            // Android Screen Content (bounded & scrollable so bottom nav bar never overflows bezel)
                             let content_h = (ui.available_height() - 34.0).max(160.0);
                             ui.allocate_ui(Vec2::new(ui.available_width(), content_h), |ui| {
-                                match self.phone_app {
-                                    PhoneScreenApp::Home => {
-                                        self.draw_android_home(ui, &inst, profile.as_ref());
+                                egui::ScrollArea::vertical().id_salt("phone_screen_scroll").show(ui, |ui| {
+                                    match self.phone_app {
+                                        PhoneScreenApp::Home => {
+                                            self.draw_android_home(ui, &inst, profile.as_ref());
+                                        }
+                                        PhoneScreenApp::DeviceInfoHw => {
+                                            self.draw_android_device_info(ui, &inst, profile.as_ref(), &active_leaks);
+                                        }
+                                        PhoneScreenApp::RootManager => {
+                                            self.draw_android_root_app(ui, &inst);
+                                        }
+                                        PhoneScreenApp::ShizukuApp => {
+                                            self.draw_android_shizuku_app(ui, &inst);
+                                        }
+                                        PhoneScreenApp::Terminal => {
+                                            self.draw_android_terminal(ui, &inst, profile.as_ref());
+                                        }
+                                        PhoneScreenApp::Sensors => {
+                                            self.draw_android_sensors_app(ui);
+                                        }
+                                        PhoneScreenApp::ApkInstaller => {
+                                            self.draw_android_apk_app(ui, &inst);
+                                        }
                                     }
-                                    PhoneScreenApp::DeviceInfoHw => {
-                                        self.draw_android_device_info(ui, &inst, profile.as_ref(), &active_leaks);
-                                    }
-                                    PhoneScreenApp::RootManager => {
-                                        self.draw_android_root_app(ui, &inst);
-                                    }
-                                    PhoneScreenApp::ShizukuApp => {
-                                        self.draw_android_shizuku_app(ui, &inst);
-                                    }
-                                    PhoneScreenApp::Terminal => {
-                                        self.draw_android_terminal(ui, &inst, profile.as_ref());
-                                    }
-                                    PhoneScreenApp::Sensors => {
-                                        self.draw_android_sensors_app(ui);
-                                    }
-                                    PhoneScreenApp::ApkInstaller => {
-                                        self.draw_android_apk_app(ui, &inst);
-                                    }
-                                }
+                                });
                             });
 
                             // Android Bottom Nav Pill
@@ -1291,19 +1373,13 @@ impl AslDesktopApp {
                 }
 
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui
                         .add(egui::Button::new("🎲 Randomize IMEI / ICCID / MACs / Android ID").fill(ACCENT_BLUE))
                         .clicked()
                     {
                         self.tick_ms = self.tick_ms.wrapping_add(1337);
-                        match self.engine.randomize_instance_spoof_ids(&inst.id, self.tick_ms) {
-                            Ok((_, p)) => {
-                                self.refresh_all();
-                                self.set_ok(format!("Randomized IDs -> IMEI1 {}, MAC {}", p.radio.imei1, p.radio.wifi_mac));
-                            }
-                            Err(e) => self.set_err(e.to_string()),
-                        }
+                        self.randomize_draft_and_apply(&inst);
                     }
                     if ui.button("🔍 Run C++ Leak Scan").clicked() {
                         self.refresh_spoof_preview();
@@ -1319,12 +1395,10 @@ impl AslDesktopApp {
                     }
                     if let Some(active_prof) = self.active_instance_profile() {
                         if !active_prof.is_preset && ui.button("🗑 Delete Custom Profile").clicked() {
-                            let fallback = "samsung-s24-ultra";
-                            let _ = self.engine.apply_spoof_to_instance(&inst.id, fallback, false);
                             match self.engine.delete_custom_spoof_profile(&active_prof.id) {
                                 Ok(()) => {
                                     self.refresh_all();
-                                    self.set_ok(format!("Deleted custom profile '{}' (reverted to {fallback})", active_prof.id));
+                                    self.set_ok(format!("Deleted custom profile '{}'; reverted to samsung-s24-ultra", active_prof.id));
                                 }
                                 Err(e) => self.set_err(e.to_string()),
                             }
@@ -1592,7 +1666,6 @@ impl AslDesktopApp {
                         ui.label(RichText::new(&tpl.name).strong());
                         badge(ui, &tpl.category, BG_CARD_ALT);
                         badge(ui, &tpl.version, ACCENT_BLUE);
-                        ui.label(RichText::new(&tpl.description).size(11.5).color(TEXT_MUTED));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button(if already { "Reinstall" } else { "Install" }).clicked() {
                                 match self.engine.install_builtin_module(&tpl.id) {
@@ -1605,6 +1678,7 @@ impl AslDesktopApp {
                             }
                         });
                     });
+                    ui.label(RichText::new(&tpl.description).size(11.5).color(TEXT_MUTED));
                     ui.separator();
                 }
             });
@@ -1622,6 +1696,14 @@ impl AslDesktopApp {
                         );
                     }
                     ui.separator();
+                }
+                if let Some(prep) = &self.prepared {
+                    if !prep.arch_warnings.is_empty() {
+                        for warn in &prep.arch_warnings {
+                            ui.label(RichText::new(format!("⚠ {warn}")).color(STATUS_AMBER));
+                        }
+                        ui.separator();
+                    }
                 }
 
                 for m in self.modules.clone() {
@@ -2048,19 +2130,30 @@ mod tests {
             PhoneScreenApp::ApkInstaller,
         ];
 
-        for tab in tabs {
-            app.tab = tab;
-            let raw_input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1420.0, 880.0),
-                )),
-                ..Default::default()
-            };
-            let _ = ctx.run(raw_input, |ctx| {
-                app.ui_frame(ctx);
-            });
+        for (w, h) in [(1420.0_f32, 880.0_f32), (1100.0_f32, 720.0_f32)] {
+            for tab in tabs {
+                app.tab = tab;
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                };
+                let _ = ctx.run(raw_input, |ctx| {
+                    app.ui_frame(ctx);
+                });
+            }
         }
+
+        // Unsaved draft edits in Spoofer must survive randomize_draft_and_apply
+        if let Some(mut draft) = app.spoof_draft.clone() {
+            draft.build.model = "Custom-Draft-99".into();
+            app.spoof_draft = Some(draft);
+        }
+        let inst = app.current_instance().unwrap().clone();
+        app.randomize_draft_and_apply(&inst);
+        assert_eq!(app.spoof_draft.as_ref().unwrap().build.model, "Custom-Draft-99");
 
         app.tab = NavTab::Player;
         app.show_gps_popup = true;

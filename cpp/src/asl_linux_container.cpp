@@ -21,6 +21,7 @@
 #include <sys/types.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef BINDERFS_MAX_NAME
@@ -36,6 +37,22 @@ struct asl_binderfs_device {
 #ifndef BINDER_CTL_ADD
 #define BINDER_CTL_ADD _IOWR('b', 1, struct asl_binderfs_device)
 #endif
+
+struct AslPipeError {
+    int32_t status_code;
+    char message[480];
+};
+
+static volatile sig_atomic_t g_asl_inner_pid = -1;
+static volatile sig_atomic_t g_asl_stop_requested = 0;
+
+static void asl_forward_stop_signal(int /*sig*/) {
+    g_asl_stop_requested = 1;
+    pid_t inner = static_cast<pid_t>(g_asl_inner_pid);
+    if (inner > 0) {
+        ::kill(inner, SIGTERM);
+    }
+}
 #endif
 
 namespace {
@@ -391,20 +408,69 @@ int32_t asl_launch_native_container(
     uid_t orig_uid = ::geteuid();
     gid_t orig_gid = ::getegid();
 
-    pid_t pid = ::fork();
-    if (pid < 0) {
+    int err_pipe[2] = {-1, -1};
+    if (::pipe(err_pipe) != 0) {
         out_result->status_code = ASL_ERR_IO;
         copy_cstr(out_result->message, sizeof(out_result->message),
-                  std::string("fork() failed: ") + std::strerror(errno));
+                  std::string("pipe() failed: ") + std::strerror(errno));
+        return ASL_ERR_IO;
+    }
+    ::fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
+    ::fcntl(err_pipe[1], F_SETFD, FD_CLOEXEC);
+
+    auto write_pipe_err = [](int fd, int32_t code, std::string_view msg) {
+        AslPipeError err {};
+        err.status_code = code;
+        copy_cstr(err.message, sizeof(err.message), msg);
+        const char* p = reinterpret_cast<const char*>(&err);
+        size_t rem = sizeof(err);
+        while (rem > 0) {
+            ssize_t w = ::write(fd, p, rem);
+            if (w <= 0) break;
+            p += w;
+            rem -= static_cast<size_t>(w);
+        }
+    };
+
+    sigset_t block_mask, old_mask;
+    sigemptyset(&block_mask);
+    sigaddset(&block_mask, SIGTERM);
+    sigaddset(&block_mask, SIGINT);
+    ::sigprocmask(SIG_BLOCK, &block_mask, &old_mask);
+
+    pid_t pid = ::fork();
+    if (pid < 0) {
+        int saved_errno = errno;
+        ::sigprocmask(SIG_SETMASK, &old_mask, nullptr);
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        out_result->status_code = ASL_ERR_IO;
+        copy_cstr(out_result->message, sizeof(out_result->message),
+                  std::string("fork() failed: ") + std::strerror(saved_errno));
         return ASL_ERR_IO;
     }
 
     if (pid == 0) {
+        ::close(err_pipe[0]);
+        g_asl_inner_pid = -1;
+        g_asl_stop_requested = 0;
+
+        struct sigaction sa {};
+        sa.sa_handler = asl_forward_stop_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = 0;
+        ::sigaction(SIGTERM, &sa, nullptr);
+        ::sigaction(SIGINT, &sa, nullptr);
+
         int unshare_flags = CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWNET;
         if (spec->rootless_user_ns != 0) {
             unshare_flags |= CLONE_NEWUSER;
         }
         if (::unshare(unshare_flags) != 0) {
+            int saved = errno;
+            write_pipe_err(err_pipe[1], (saved == EPERM || saved == EACCES) ? ASL_ERR_PERMISSION_DENIED : ASL_ERR_KERNEL_PREREQ,
+                           std::string("unshare() failed: ") + std::strerror(saved));
+            ::close(err_pipe[1]);
             ::_exit(120);
         }
 
@@ -415,12 +481,38 @@ int32_t asl_launch_native_container(
         }
 
         pid_t inner = ::fork();
-        if (inner < 0) ::_exit(121);
+        if (inner < 0) {
+            write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("inner fork() failed: ") + std::strerror(errno));
+            ::close(err_pipe[1]);
+            ::_exit(121);
+        }
         if (inner > 0) {
+            g_asl_inner_pid = static_cast<sig_atomic_t>(inner);
+            ::close(err_pipe[1]);
+            ::sigprocmask(SIG_SETMASK, &old_mask, nullptr);
+            if (g_asl_stop_requested) {
+                ::kill(inner, SIGTERM);
+            }
             int st = 0;
-            ::waitpid(inner, &st, 0);
+            while (::waitpid(inner, &st, 0) < 0) {
+                if (errno == EINTR) {
+                    if (g_asl_stop_requested) {
+                        ::kill(inner, SIGTERM);
+                    }
+                    continue;
+                }
+                break;
+            }
             ::_exit(WIFEXITED(st) ? WEXITSTATUS(st) : 122);
         }
+
+        // Inner PID 1: restore default signal handlers and unblock signals
+        struct sigaction dfl {};
+        dfl.sa_handler = SIG_DFL;
+        sigemptyset(&dfl.sa_mask);
+        ::sigaction(SIGTERM, &dfl, nullptr);
+        ::sigaction(SIGINT, &dfl, nullptr);
+        ::sigprocmask(SIG_SETMASK, &old_mask, nullptr);
 
         ::sethostname(spec->hostname, std::strlen(spec->hostname));
         ::mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr);
@@ -433,6 +525,8 @@ int32_t asl_launch_native_container(
                                ",upperdir=" + spec->userdata_dir +
                                ",workdir=" + spec->overlay_work_dir;
         if (::mount("overlay", spec->overlay_merged_dir, "overlay", 0, ovl_opts.c_str()) != 0) {
+            write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("overlay mount failed: ") + std::strerror(errno));
+            ::close(err_pipe[1]);
             ::_exit(123);
         }
 
@@ -448,11 +542,9 @@ int32_t asl_launch_native_container(
         }
 
         if (spec->cpuinfo_path != nullptr && path_exists(spec->cpuinfo_path)) {
-            bind_mount_file_ro(spec->cpuinfo_path, merged + "/proc/cpuinfo");
             bind_mount_file_ro(spec->cpuinfo_path, merged + "/vendor/asl-cpuinfo");
         }
         if (spec->meminfo_path != nullptr && path_exists(spec->meminfo_path)) {
-            bind_mount_file_ro(spec->meminfo_path, merged + "/proc/meminfo");
             bind_mount_file_ro(spec->meminfo_path, merged + "/vendor/asl-meminfo");
         }
         bind_mount_file_ro(spec->spoof_props_path, merged + "/vendor/asl-spoof.prop");
@@ -474,15 +566,43 @@ int32_t asl_launch_native_container(
             ::chdir("/");
             ::umount2("/.asl_old_root", MNT_DETACH);
             ::rmdir("/.asl_old_root");
-        } else {
-            ::chroot(spec->overlay_merged_dir);
-            ::chdir("/");
+        } else if (::chroot(spec->overlay_merged_dir) != 0 || ::chdir("/") != 0) {
+            write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("pivot_root/chroot failed: ") + std::strerror(errno));
+            ::close(err_pipe[1]);
+            ::_exit(124);
         }
 
         const char* argv[] = {"/init", nullptr};
         const char* envp[] = {"PATH=/sbin:/system/bin:/system/xbin:/vendor/bin", nullptr};
         ::execve("/init", const_cast<char* const*>(argv), const_cast<char* const*>(envp));
+        write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("execve(/init) failed: ") + std::strerror(errno));
+        ::close(err_pipe[1]);
         ::_exit(127);
+    }
+
+    ::sigprocmask(SIG_SETMASK, &old_mask, nullptr);
+    ::close(err_pipe[1]);
+
+    AslPipeError child_err {};
+    size_t got = 0;
+    char* dst = reinterpret_cast<char*>(&child_err);
+    while (got < sizeof(child_err)) {
+        ssize_t n = ::read(err_pipe[0], dst + got, sizeof(child_err) - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        got += static_cast<size_t>(n);
+    }
+    ::close(err_pipe[0]);
+
+    if (got >= sizeof(int32_t) && child_err.status_code != ASL_OK) {
+        int st = 0;
+        ::waitpid(pid, &st, 0);
+        out_result->status_code = child_err.status_code;
+        copy_cstr(out_result->message, sizeof(out_result->message), child_err.message);
+        return child_err.status_code;
     }
 
     if (cgroup_ready) {
@@ -505,12 +625,25 @@ int32_t asl_stop_native_container(int32_t child_pid) {
 #ifndef __linux__
     return ASL_ERR_UNSUPPORTED_HOST_OS;
 #else
-    if (::kill(static_cast<pid_t>(child_pid), SIGTERM) != 0) {
+    pid_t pid = static_cast<pid_t>(child_pid);
+    if (::kill(pid, SIGTERM) != 0) {
+        if (errno == ESRCH) {
+            return ASL_OK;
+        }
         if (errno == EPERM) return ASL_ERR_PERMISSION_DENIED;
         return ASL_ERR_IO;
     }
     int status = 0;
-    ::waitpid(static_cast<pid_t>(child_pid), &status, WNOHANG);
+    for (int i = 0; i < 40; ++i) {
+        pid_t w = ::waitpid(pid, &status, WNOHANG);
+        if (w == pid || (w < 0 && errno == ECHILD)) {
+            return ASL_OK;
+        }
+        struct timespec ts {0, 50 * 1000 * 1000};
+        ::nanosleep(&ts, nullptr);
+    }
+    ::kill(pid, SIGKILL);
+    ::waitpid(pid, &status, 0);
     return ASL_OK;
 #endif
 }

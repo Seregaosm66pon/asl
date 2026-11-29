@@ -252,6 +252,10 @@ input[type="text"], input[type="number"], select {
   font-size: 12.5px;
   font-family: var(--mono);
 }
+input.input-invalid {
+  border-color: var(--amber) !important;
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.35);
+}
 label.toggle { flex-direction: row !important; align-items: center; gap: 8px; color: var(--text) !important; font-size: 13px !important; }
 
 .fingerprint-bar {
@@ -351,6 +355,12 @@ th { background: var(--card-alt); color: var(--cyan); }
 @media (max-width: 1020px) {
   .hero-grid, .studio-shell, .arch-grid, .cli-grid, .control-cols { grid-template-columns: 1fr; }
   .preset-grid, .form-grid, .hero-stats { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 768px) {
+  .topbar { position: static; }
+  .nav-row { padding: 10px 0; }
+  .nav-links { gap: 10px 14px; }
 }
 
 @media (max-width: 600px) {

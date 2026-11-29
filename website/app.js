@@ -146,12 +146,62 @@ const PRESETS = [
 ];
 
 const MODULES = [
-  { id: "play-integrity-fix-asl", name: "PlayIntegrityFix (ASL Compat)", desc: "Verified boot & release prop sanitization", enabled: true },
-  { id: "zygisk-next-asl", name: "Zygisk Next (ASL Runtime)", desc: "Zygisk API v4 native loader", enabled: true },
-  { id: "shamiko-hide-asl", name: "Shamiko Hide Rules", desc: "Mount namespace isolation for DenyList", enabled: true },
-  { id: "lsposed-compat-asl", name: "LSPosed Framework", desc: "Systemless ART/Java hook layer", enabled: false },
-  { id: "bindhosts-asl", name: "BindHosts AdBlock", desc: "/system/etc/hosts systemless overlay", enabled: false },
-  { id: "gpu-unlock-120fps", name: "165 FPS & Vulkan Unlock", desc: "SurfaceFlinger high-refresh pacing", enabled: false },
+  {
+    id: "play-integrity-fix-asl",
+    name: "PlayIntegrityFix (ASL Compat)",
+    desc: "Verified boot & release prop sanitization",
+    enabled: true,
+    systemProps: {
+      "ro.boot.verifiedbootstate": "green",
+      "ro.boot.flash.locked": "1",
+      "ro.boot.vbmeta.device_state": "locked",
+    },
+  },
+  {
+    id: "zygisk-next-asl",
+    name: "Zygisk Next (ASL Runtime)",
+    desc: "Zygisk API v4 native loader",
+    enabled: true,
+    systemProps: {
+      "persist.asl.zygisk.api": "4",
+    },
+  },
+  {
+    id: "shamiko-hide-asl",
+    name: "Shamiko Hide Rules",
+    desc: "Mount namespace isolation for DenyList",
+    enabled: true,
+    systemProps: {
+      "persist.asl.hide.mount_ns": "1",
+    },
+  },
+  {
+    id: "lsposed-compat-asl",
+    name: "LSPosed Framework",
+    desc: "Systemless ART/Java hook layer",
+    enabled: false,
+    systemProps: {
+      "persist.asl.lsposed.enabled": "1",
+    },
+  },
+  {
+    id: "bindhosts-asl",
+    name: "BindHosts AdBlock",
+    desc: "/system/etc/hosts systemless overlay",
+    enabled: false,
+    systemProps: {},
+  },
+  {
+    id: "gpu-unlock-120fps",
+    name: "165 FPS & Vulkan Unlock",
+    desc: "SurfaceFlinger high-refresh pacing",
+    enabled: false,
+    systemProps: {
+      "debug.sf.latch_unsignaled": "1",
+      "ro.surface_flinger.use_content_detection_for_refresh_rate": "false",
+      "persist.sys.NV_FPSLIMIT": "165",
+    },
+  },
 ];
 
 const LEAK_TOKENS = ["goldfish", "ranchu", "qemu", "vbox", "bluestacks", "bstk", "nox", "ldplayer", "memu", "genymotion", "waydroid", "sdk_gphone", "generic_x86", "test-keys", "ro.debuggable=1", "ro.kernel.qemu=1"];
@@ -205,6 +255,72 @@ function luhnCheckDigit(prefix) {
     dbl = !dbl;
   }
   return String((10 - (sum % 10)) % 10);
+}
+
+function verifyLuhn(digits) {
+  if (!/^\d+$/.test(digits) || digits.length < 2) return false;
+  const expected = luhnCheckDigit(digits.slice(0, -1));
+  return expected === digits[digits.length - 1];
+}
+
+function isValidImei(imei) {
+  return /^\d{15}$/.test(imei) && verifyLuhn(imei);
+}
+
+function isValidIccid(iccid) {
+  return /^\d{18,20}$/.test(iccid) && verifyLuhn(iccid);
+}
+
+function isValidUnicastMac(mac) {
+  if (!/^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/.test(mac)) return false;
+  const bytes = mac.split(":").map((h) => Number.parseInt(h, 16));
+  const allZero = bytes.every((b) => b === 0);
+  return !allZero && (bytes[0] & 0x01) === 0;
+}
+
+function isValidAndroidId(aid) {
+  return /^[0-9A-Fa-f]{16}$/.test(aid);
+}
+
+function validateStudioInputs(adbOn, rawPort) {
+  const issues = [];
+  const checkNonEmpty = (id, label, val) => {
+    const el = document.getElementById(id);
+    const bad = !val || /[\r\n]/.test(val);
+    el.classList.toggle("input-invalid", bad);
+    if (bad) issues.push(`${label} empty`);
+  };
+  checkNonEmpty("in-brand", "Brand", state.brand);
+  checkNonEmpty("in-model", "Model", state.model);
+  checkNonEmpty("in-device", "Device", state.device);
+  checkNonEmpty("in-hardware", "Hardware", state.hardware);
+  checkNonEmpty("in-soc", "SoC", state.soc);
+  checkNonEmpty("in-gpu", "GPU", state.gpu);
+  checkNonEmpty("in-release", "Release", state.release);
+  checkNonEmpty("in-build-id", "Build ID", state.buildId);
+
+  const imeiBad = !isValidImei(state.imei);
+  document.getElementById("in-imei").classList.toggle("input-invalid", imeiBad);
+  if (imeiBad) issues.push("IMEI1 Luhn invalid");
+
+  const iccidBad = !isValidIccid(state.iccid);
+  document.getElementById("in-iccid").classList.toggle("input-invalid", iccidBad);
+  if (iccidBad) issues.push("ICCID Luhn invalid");
+
+  const macBad = !isValidUnicastMac(state.mac);
+  document.getElementById("in-mac").classList.toggle("input-invalid", macBad);
+  if (macBad) issues.push("Wi-Fi MAC invalid");
+
+  const aidBad = !isValidAndroidId(state.aid);
+  document.getElementById("in-aid").classList.toggle("input-invalid", aidBad);
+  if (aidBad) issues.push("Android ID must be 16 hex");
+
+  const portEl = document.getElementById("in-adb-port");
+  const portBad = adbOn && (!Number.isInteger(rawPort) || rawPort < 1024 || rawPort > 65535);
+  portEl.classList.toggle("input-invalid", portBad);
+  if (portBad) issues.push("ADB port must be 1024..65535");
+
+  return issues;
 }
 
 function genDigits(len) {
@@ -311,7 +427,8 @@ function renderAll() {
   const fp = `${state.brand}/${state.product}/${state.device}:${state.release}/${state.buildId}/${state.incremental}:user/release-keys`;
   document.getElementById("out-fingerprint").textContent = fp;
 
-  const props = [
+  const enabledMods = MODULES.filter((m) => m.enabled);
+  const propLines = [
     "# Generated by ASL Zero-Emulation Spoof Engine",
     `ro.product.brand=${state.brand}`,
     `ro.product.model=${state.model}`,
@@ -331,30 +448,22 @@ function renderAll() {
     `persist.asl.spoof.iccid=${state.iccid}`,
     `persist.asl.spoof.wifi_mac=${state.mac}`,
     `persist.asl.spoof.android_id=${state.aid}`,
-  ].join("\n");
+  ];
+
+  const mergedModProps = {};
+  for (let i = enabledMods.length - 1; i >= 0; i--) {
+    Object.assign(mergedModProps, enabledMods[i].systemProps || {});
+  }
+  const modEntries = Object.entries(mergedModProps);
+  if (modEntries.length > 0) {
+    propLines.push("", "# Enabled Module system.prop Overrides");
+    for (const [k, v] of modEntries) {
+      propLines.push(`${k}=${v}`);
+    }
+  }
+  const props = propLines.join("\n");
 
   document.getElementById("out-props").textContent = props;
-
-  const leaks = scanEmulatorLeaks(props);
-  const leakText = leaks.length === 0 ? "0 Emulator Leaks" : `${leaks.length} Leak(s): ${leaks.join(", ")}`;
-  document.getElementById("leak-badge-text").textContent = leakText;
-  const statusDot = document.querySelector(".rail-status .status-dot");
-  if (statusDot) {
-    statusDot.classList.toggle("warn", leaks.length > 0);
-  }
-  const auditPill = document.getElementById("preview-audit-pill");
-  auditPill.textContent = leaks.length === 0 ? "PASS • 0 LEAKS" : `ALERT • ${leaks.length} LEAKS`;
-  auditPill.className = leaks.length === 0 ? "pill pill-green" : "pill pill-amber";
-  const phLeak = document.getElementById("ph-leak-status");
-  phLeak.textContent = leaks.length === 0 ? "✓ 0% Emulation • Clean Fingerprint" : `⚠ Leak detected (${leaks[0]})`;
-  phLeak.className = leaks.length === 0 ? "ph-badge-clean" : "ph-badge-clean ph-badge-warn";
-
-  // Modules
-  const enabledMods = MODULES.filter((m) => m.enabled);
-  const lowerdir = enabledMods.length
-    ? enabledMods.map((m) => `/var/lib/asl/modules/${m.id}`).join(":") + ":/var/lib/asl/rootfs"
-    : "/var/lib/asl/rootfs";
-  document.getElementById("out-lowerdir").textContent = lowerdir;
 
   // ADB / Root / Shizuku RC
   const adbOn = document.getElementById("chk-adb").checked;
@@ -368,11 +477,47 @@ function renderAll() {
   const shizukuMode = document.getElementById("sel-shizuku-mode").value;
   const shizukuAuto = document.getElementById("chk-shizuku-auto").checked;
 
+  const leaks = scanEmulatorLeaks(props);
+  const validationIssues = validateStudioInputs(adbOn, rawPort);
+  const hasProblems = leaks.length > 0 || validationIssues.length > 0;
+
+  let badgeMsg = "0 Emulator Leaks";
+  if (leaks.length > 0) {
+    badgeMsg = `${leaks.length} Leak(s): ${leaks.join(", ")}`;
+  } else if (validationIssues.length > 0) {
+    badgeMsg = `Check: ${validationIssues[0]}`;
+  }
+  document.getElementById("leak-badge-text").textContent = badgeMsg;
+  const statusDot = document.querySelector(".rail-status .status-dot");
+  if (statusDot) {
+    statusDot.classList.toggle("warn", hasProblems);
+  }
+  const auditPill = document.getElementById("preview-audit-pill");
+  auditPill.textContent = !hasProblems
+    ? "PASS • 0 LEAKS"
+    : leaks.length > 0
+      ? `ALERT • ${leaks.length} LEAKS`
+      : `WARN • ${validationIssues[0]}`;
+  auditPill.className = !hasProblems ? "pill pill-green" : "pill pill-amber";
+  const phLeak = document.getElementById("ph-leak-status");
+  phLeak.textContent = !hasProblems
+    ? "✓ 0% Emulation • Clean Fingerprint"
+    : leaks.length > 0
+      ? `⚠ Leak detected (${leaks[0]})`
+      : `⚠ ${validationIssues[0]}`;
+  phLeak.className = !hasProblems ? "ph-badge-clean" : "ph-badge-clean ph-badge-warn";
+
+  // Modules
+  const lowerdir = enabledMods.length
+    ? enabledMods.map((m) => `/var/lib/asl/modules/${m.id}`).join(":") + ":/var/lib/asl/rootfs"
+    : "/var/lib/asl/rootfs";
+  document.getElementById("out-lowerdir").textContent = lowerdir;
+
   const shizukuBlock = !shizukuOn
     ? "    setprop persist.asl.shizuku.mode disabled\n    stop asl_shizuku"
     : shizukuMode === "adb_backed"
       ? `    setprop persist.asl.shizuku.mode adb_backed\n    # ADB trigger: adb -s 127.0.0.1:${adbPort} shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh${shizukuAuto ? "\n    start asl_shizuku" : ""}`
-      : `    setprop persist.asl.shizuku.mode root_backed\n${shizukuAuto ? "    start asl_shizuku" : "    # Shizuku manual root trigger"}`;
+      : `    setprop persist.asl.shizuku.mode root_backed${!rootOn ? "\n    # Notice: Root su bridge disabled for apps; init starts asl_shizuku as container uid 0 (or switch to adb_backed)" : ""}\n${shizukuAuto ? "    start asl_shizuku" : "    # Shizuku manual root trigger"}`;
 
   const rc = [
     "# Generated init.asl.rc",

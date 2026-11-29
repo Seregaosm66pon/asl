@@ -133,6 +133,8 @@ struct CreateCustomArgs {
     #[arg(long)]
     device: Option<String>,
     #[arg(long)]
+    product: Option<String>,
+    #[arg(long)]
     hardware: Option<String>,
     #[arg(long)]
     soc: Option<String>,
@@ -143,7 +145,17 @@ struct CreateCustomArgs {
     #[arg(long)]
     sdk: Option<u32>,
     #[arg(long)]
+    build_id: Option<String>,
+    #[arg(long)]
+    incremental: Option<String>,
+    #[arg(long)]
     imei1: Option<String>,
+    #[arg(long)]
+    imei2: Option<String>,
+    #[arg(long)]
+    iccid: Option<String>,
+    #[arg(long)]
+    carrier: Option<String>,
     #[arg(long)]
     mac: Option<String>,
     #[arg(long)]
@@ -167,7 +179,7 @@ enum SpoofCmd {
     Apply {
         instance: String,
         profile: String,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         sync_hw: bool,
     },
     Randomize {
@@ -207,8 +219,10 @@ enum ModuleCmd {
     Move {
         instance: String,
         module_id: String,
-        #[arg(long, default_value_t = true)]
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         up: bool,
+        #[arg(long, default_value_t = false)]
+        down: bool,
     },
     Conflicts {
         instance: String,
@@ -478,12 +492,18 @@ fn run(cli: Cli) -> Result<(), String> {
                     brand,
                     model,
                     device,
+                    product,
                     hardware,
                     soc,
                     gpu,
                     release,
                     sdk,
+                    build_id,
+                    incremental,
                     imei1,
+                    imei2,
+                    iccid,
+                    carrier,
                     mac,
                     android_id,
                     lat,
@@ -496,6 +516,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 if let Some(v) = brand { custom.build.brand = v; }
                 if let Some(v) = model { custom.build.model = v; }
                 if let Some(v) = device { custom.build.device = v; }
+                if let Some(v) = product { custom.build.product = v; }
                 if let Some(v) = hardware { custom.build.hardware = v; }
                 if let Some(v) = soc { custom.build.soc_model = v; }
                 if let Some(v) = gpu {
@@ -504,7 +525,12 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 if let Some(v) = release { custom.build.android_release = v; }
                 if let Some(v) = sdk { custom.build.sdk_int = v; }
+                if let Some(v) = build_id { custom.build.build_id = v; }
+                if let Some(v) = incremental { custom.build.incremental = v; }
                 if let Some(v) = imei1 { custom.radio.imei1 = v; }
+                if let Some(v) = imei2 { custom.radio.imei2 = v; }
+                if let Some(v) = iccid { custom.radio.iccid = v; }
+                if let Some(v) = carrier { custom.radio.carrier_name = v; }
                 if let Some(v) = mac { custom.radio.wifi_mac = v; }
                 if let Some(v) = android_id { custom.ids.android_id = v; }
                 if let Some(v) = lat { custom.sensor.latitude_deg = v; }
@@ -604,9 +630,10 @@ fn run(cli: Cli) -> Result<(), String> {
                     .map_err(|e| e.to_string())?;
                 println!("Disabled '{module_id}' on '{instance}'");
             }
-            ModuleCmd::Move { instance, module_id, up } => {
+            ModuleCmd::Move { instance, module_id, up, down } => {
+                let move_up = if down { false } else { up };
                 let inst = engine
-                    .move_instance_module(&instance, &module_id, up)
+                    .move_instance_module(&instance, &module_id, move_up)
                     .map_err(|e| e.to_string())?;
                 println!("Updated module order: {:?}", inst.enabled_module_ids);
             }
@@ -769,12 +796,18 @@ mod tests {
                     brand: Some("google".into()),
                     model: Some("Pixel 9 Pro XL".into()),
                     device: None,
+                    product: None,
                     hardware: None,
                     soc: None,
                     gpu: None,
                     release: None,
                     sdk: None,
+                    build_id: None,
+                    incremental: None,
                     imei1: None,
+                    imei2: None,
+                    iccid: None,
+                    carrier: None,
                     mac: None,
                     android_id: None,
                     lat: Some(51.5074),
@@ -941,5 +974,33 @@ mod tests {
             },
         })
         .unwrap();
+
+        // Boolean CLI flags --sync-hw false and --up false / --down must parse cleanly
+        let parsed_apply = Cli::try_parse_from([
+            "asl", "spoof", "apply", "cli-pixel", "samsung-s24-ultra", "--sync-hw", "false",
+        ])
+        .unwrap();
+        match parsed_apply.command {
+            Commands::Spoof { action: SpoofCmd::Apply { sync_hw, .. } } => assert!(!sync_hw),
+            _ => panic!("unexpected command"),
+        }
+
+        let parsed_move_down = Cli::try_parse_from([
+            "asl", "module", "move", "cli-pixel", "play-integrity-fix-asl", "--up", "false",
+        ])
+        .unwrap();
+        match parsed_move_down.command {
+            Commands::Module { action: ModuleCmd::Move { up, .. } } => assert!(!up),
+            _ => panic!("unexpected command"),
+        }
+
+        let parsed_move_flag_down = Cli::try_parse_from([
+            "asl", "module", "move", "cli-pixel", "play-integrity-fix-asl", "--down",
+        ])
+        .unwrap();
+        match parsed_move_flag_down.command {
+            Commands::Module { action: ModuleCmd::Move { down, .. } } => assert!(down),
+            _ => panic!("unexpected command"),
+        }
     }
 }

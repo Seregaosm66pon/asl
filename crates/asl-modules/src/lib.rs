@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use asl_core::{validate_module_id, CoreError};
+use asl_core::{validate_module_id, CoreError, HostArch};
 use asl_ffi::{scan_emulator_leaks, FfiError, LeakFinding};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -65,6 +65,8 @@ pub struct ModuleMeta {
     pub has_service_sh: bool,
     pub has_system_prop: bool,
     pub has_sepolicy_rule: bool,
+    #[serde(default)]
+    pub native_abis: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +178,7 @@ pub fn builtin_module_catalog() -> Vec<ModuleCatalogTemplate> {
 
 pub fn parse_module_prop(text: &str) -> Result<ModuleMeta, ModuleError> {
     let mut map = BTreeMap::new();
-    for raw_line in text.lines() {
+    for raw_line in text.trim_start_matches('\u{FEFF}').lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -216,12 +218,13 @@ pub fn parse_module_prop(text: &str) -> Result<ModuleMeta, ModuleError> {
         has_service_sh: false,
         has_system_prop: false,
         has_sepolicy_rule: false,
+        native_abis: Vec::new(),
     })
 }
 
 pub fn parse_system_prop(text: &str) -> BTreeMap<String, String> {
     let mut props = BTreeMap::new();
-    for raw in text.lines() {
+    for raw in text.trim_start_matches('\u{FEFF}').lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -271,13 +274,20 @@ fn collect_overlay_paths_rec(base: &Path, dir: &Path, out: &mut Vec<String>) -> 
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), ModuleError> {
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            return Err(ModuleError::UnsafePath(format!(
+                "symlink not permitted in module directory: {}",
+                src_path.display()
+            )));
+        }
         let dst_path = dst.join(entry.file_name());
-        if src_path.is_dir() {
+        if meta.is_dir() {
             copy_dir_recursive(&src_path, &dst_path)?;
         } else {
             fs::copy(&src_path, &dst_path)?;
@@ -286,9 +296,42 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn detect_native_abis(install_dir: &Path) -> Vec<String> {
+    const KNOWN_ABIS: [&str; 5] = ["arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86"];
+    let mut found = BTreeSet::new();
+
+    let zygisk_dir = install_dir.join("zygisk");
+    if let Ok(entries) = fs::read_dir(&zygisk_dir) {
+        for entry in entries.flatten() {
+            if let Some(stem) = entry.path().file_stem().and_then(|s| s.to_str()) {
+                if KNOWN_ABIS.contains(&stem) {
+                    found.insert(stem.to_string());
+                }
+            }
+        }
+    }
+
+    for lib_root in [
+        install_dir.join("lib"),
+        install_dir.join("libs"),
+        install_dir.join("system").join("lib"),
+        install_dir.join("system").join("lib64"),
+    ] {
+        if let Ok(entries) = fs::read_dir(lib_root) {
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str() {
+                    if KNOWN_ABIS.contains(&name) {
+                        found.insert(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    found.into_iter().collect()
+}
+
 fn scan_installed_dir(install_dir: &Path, meta: &mut ModuleMeta) -> Result<(Vec<String>, BTreeMap<String, String>), ModuleError> {
-    let system_dir = install_dir.join("system");
-    let vendor_dir = install_dir.join("vendor");
     let zygisk_dir = install_dir.join("zygisk");
 
     meta.has_zygisk = zygisk_dir.is_dir();
@@ -296,10 +339,12 @@ fn scan_installed_dir(install_dir: &Path, meta: &mut ModuleMeta) -> Result<(Vec<
     meta.has_service_sh = install_dir.join("service.sh").is_file();
     meta.has_system_prop = install_dir.join("system.prop").is_file();
     meta.has_sepolicy_rule = install_dir.join("sepolicy.rule").is_file();
+    meta.native_abis = detect_native_abis(install_dir);
 
     let mut overlay_paths = Vec::new();
-    collect_overlay_paths_rec(install_dir, &system_dir, &mut overlay_paths)?;
-    collect_overlay_paths_rec(install_dir, &vendor_dir, &mut overlay_paths)?;
+    for partition in ["system", "vendor", "product", "system_ext", "odm"] {
+        collect_overlay_paths_rec(install_dir, &install_dir.join(partition), &mut overlay_paths)?;
+    }
     overlay_paths.sort();
     meta.has_system_overlay = !overlay_paths.is_empty();
 
@@ -453,21 +498,34 @@ impl ModuleStore {
     }
 
     pub fn import_zip(&self, zip_path: &Path) -> Result<InstalledModule, ModuleError> {
+        const MAX_ENTRIES: usize = 8192;
+        const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
         let file = fs::File::open(zip_path)?;
         let mut archive = ZipArchive::new(file)?;
+        if archive.len() > MAX_ENTRIES {
+            return Err(ModuleError::InvalidArchive(format!(
+                "zip exceeds maximum entry count ({MAX_ENTRIES})"
+            )));
+        }
 
         let mut prop_entry_rel: Option<PathBuf> = None;
         let mut prop_text = String::new();
 
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx)?;
+            if entry.is_symlink() {
+                return Err(ModuleError::UnsafePath(format!("symlink not permitted: {}", entry.name())));
+            }
             let safe_rel = sanitize_zip_rel_path(entry.name())?;
-            if !entry.is_dir() && safe_rel.file_name().and_then(|s| s.to_str()) == Some("module.prop") {
+            if prop_entry_rel.is_none()
+                && !entry.is_dir()
+                && safe_rel.file_name().and_then(|s| s.to_str()) == Some("module.prop")
+            {
                 let depth = safe_rel.components().count();
                 if depth <= 2 {
                     entry.read_to_string(&mut prop_text)?;
                     prop_entry_rel = Some(safe_rel);
-                    break;
                 }
             }
         }
@@ -485,39 +543,65 @@ impl ModuleStore {
 
         let mut meta = parse_module_prop(&prop_text)?;
         let install_dir = self.root_dir.join(&meta.id);
+        let staging_dir = self.root_dir.join(format!(".staging-{}", meta.id));
+        if staging_dir.exists() {
+            fs::remove_dir_all(&staging_dir)?;
+        }
+        fs::create_dir_all(&staging_dir)?;
+
+        let extract_result: Result<(), ModuleError> = (|| {
+            let mut total_bytes = 0u64;
+            for idx in 0..archive.len() {
+                let entry = archive.by_index(idx)?;
+                if entry.is_symlink() {
+                    return Err(ModuleError::UnsafePath(format!("symlink not permitted: {}", entry.name())));
+                }
+                let safe_rel = sanitize_zip_rel_path(entry.name())?;
+                let rel_stripped = if let Some(prefix) = &strip_prefix {
+                    match safe_rel.strip_prefix(prefix) {
+                        Ok(r) => r.to_path_buf(),
+                        Err(_) => continue,
+                    }
+                } else {
+                    safe_rel
+                };
+                if rel_stripped.as_os_str().is_empty() {
+                    continue;
+                }
+                let target = staging_dir.join(&rel_stripped);
+                if entry.is_dir() {
+                    fs::create_dir_all(&target)?;
+                } else {
+                    total_bytes = total_bytes.saturating_add(entry.size());
+                    if total_bytes > MAX_TOTAL_BYTES {
+                        return Err(ModuleError::InvalidArchive(
+                            "module archive exceeds 256 MiB uncompressed limit".into(),
+                        ));
+                    }
+                    if let Some(parent) = target.parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    let mut out_file = fs::File::create(&target)?;
+                    let copied = io::copy(&mut entry.take(MAX_TOTAL_BYTES + 1), &mut out_file)?;
+                    if copied > MAX_TOTAL_BYTES {
+                        return Err(ModuleError::InvalidArchive(
+                            "module archive entry exceeds 256 MiB limit".into(),
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(err) = extract_result {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+
         if install_dir.exists() {
             fs::remove_dir_all(&install_dir)?;
         }
-        fs::create_dir_all(&install_dir)?;
-
-        for idx in 0..archive.len() {
-            let mut entry = archive.by_index(idx)?;
-            if entry.is_symlink() {
-                return Err(ModuleError::UnsafePath(format!("symlink not permitted: {}", entry.name())));
-            }
-            let safe_rel = sanitize_zip_rel_path(entry.name())?;
-            let rel_stripped = if let Some(prefix) = &strip_prefix {
-                match safe_rel.strip_prefix(prefix) {
-                    Ok(r) => r.to_path_buf(),
-                    Err(_) => continue,
-                }
-            } else {
-                safe_rel
-            };
-            if rel_stripped.as_os_str().is_empty() {
-                continue;
-            }
-            let target = install_dir.join(&rel_stripped);
-            if entry.is_dir() {
-                fs::create_dir_all(&target)?;
-            } else {
-                if let Some(parent) = target.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut out_file = fs::File::create(&target)?;
-                io::copy(&mut entry, &mut out_file)?;
-            }
-        }
+        fs::rename(&staging_dir, &install_dir)?;
 
         let (overlay_paths, system_props) = scan_installed_dir(&install_dir, &mut meta)?;
         let installed = InstalledModule {
@@ -547,10 +631,18 @@ impl ModuleStore {
             _ => install_dir == src_dir,
         };
         if !same_dir {
+            let staging_dir = self.root_dir.join(format!(".staging-{}", meta.id));
+            if staging_dir.exists() {
+                fs::remove_dir_all(&staging_dir)?;
+            }
+            if let Err(err) = copy_dir_recursive(src_dir, &staging_dir) {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
             if install_dir.exists() {
                 fs::remove_dir_all(&install_dir)?;
             }
-            copy_dir_recursive(src_dir, &install_dir)?;
+            fs::rename(&staging_dir, &install_dir)?;
         }
 
         let (overlay_paths, system_props) = scan_installed_dir(&install_dir, &mut meta)?;
@@ -641,6 +733,25 @@ pub fn merge_system_props(ordered_modules: &[InstalledModule]) -> BTreeMap<Strin
         }
     }
     merged
+}
+
+pub fn check_arch_compatibility(ordered_modules: &[InstalledModule], arch: HostArch) -> Vec<String> {
+    let expected_abis: &[&str] = match arch {
+        HostArch::X86_64 => &["x86_64", "x86"],
+        HostArch::Aarch64 => &["arm64-v8a", "armeabi-v7a", "armeabi"],
+    };
+    let mut warnings = Vec::new();
+    for m in ordered_modules {
+        if !m.meta.native_abis.is_empty()
+            && !m.meta.native_abis.iter().any(|abi| expected_abis.contains(&abi.as_str()))
+        {
+            warnings.push(format!(
+                "Module '{}' ships native ABIs {:?} which do not match host arch '{}' (0% emulation forbids cross-ISA binaries)",
+                m.meta.id, m.meta.native_abis, arch.as_str()
+            ));
+        }
+    }
+    warnings
 }
 
 pub fn audit_module_props(ordered_modules: &[InstalledModule]) -> Result<Vec<LeakFinding>, ModuleError> {
@@ -738,5 +849,35 @@ mod tests {
         let reimported = reimported.unwrap();
         assert_eq!(reimported.meta.id, "bindhosts-asl");
         assert!(reimported.install_dir.join("system/etc/hosts").is_file());
+
+        // UTF-8 BOM in module.prop + product/ overlay + native ABI warning
+        let bom_zip = tmp.path().join("bom_zygisk.zip");
+        create_test_zip(
+            &bom_zip,
+            &[
+                ("module.prop", "\u{FEFF}id=bom_mod\nname=BOM Mod\nversion=v1\n"),
+                ("product/etc/sysconfig/custom.xml", "<config/>\n"),
+                ("zygisk/arm64-v8a.so", "ELF"),
+            ],
+        );
+        let bom_mod = store.import_zip(&bom_zip).unwrap();
+        assert_eq!(bom_mod.meta.id, "bom_mod");
+        assert!(bom_mod.overlay_paths.contains(&"product/etc/sysconfig/custom.xml".to_string()));
+        assert_eq!(bom_mod.meta.native_abis, vec!["arm64-v8a".to_string()]);
+        assert!(!check_arch_compatibility(std::slice::from_ref(&bom_mod), HostArch::X86_64).is_empty());
+        assert!(check_arch_compatibility(&[bom_mod], HostArch::Aarch64).is_empty());
+
+        // Atomic ZIP overwrite: failing ZIP must not destroy existing installed module
+        let bad_overwrite = tmp.path().join("bad_overwrite.zip");
+        create_test_zip(
+            &bad_overwrite,
+            &[
+                ("module.prop", "id=bom_mod\nname=BOM Mod Bad\n"),
+                ("../pwn", "bad"),
+            ],
+        );
+        assert!(store.import_zip(&bad_overwrite).is_err());
+        let preserved = store.list().unwrap().into_iter().find(|m| m.meta.id == "bom_mod").unwrap();
+        assert!(preserved.install_dir.join("product/etc/sysconfig/custom.xml").is_file());
     }
 }

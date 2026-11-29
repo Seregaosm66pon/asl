@@ -172,6 +172,7 @@ int32_t asl_validate_mac(const char* mac, int32_t require_unicast) {
         return 0;
     }
     int first_byte = 0;
+    bool all_zero = true;
     for (size_t i = 0; i < 6; ++i) {
         const size_t idx = i * 3;
         int hi = hex_nibble(sv[idx]);
@@ -179,14 +180,18 @@ int32_t asl_validate_mac(const char* mac, int32_t require_unicast) {
         if (hi < 0 || lo < 0) {
             return 0;
         }
+        int byte_val = (hi << 4) | lo;
+        if (byte_val != 0) {
+            all_zero = false;
+        }
         if (i == 0) {
-            first_byte = (hi << 4) | lo;
+            first_byte = byte_val;
         }
         if (i < 5 && sv[idx + 2] != ':') {
             return 0;
         }
     }
-    if (require_unicast != 0 && (first_byte & 0x01) != 0) {
+    if (require_unicast != 0 && (all_zero || (first_byte & 0x01) != 0)) {
         return 0;
     }
     return 1;

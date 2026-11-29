@@ -16,9 +16,9 @@ use asl_ffi::{
     ContainerLaunchResult, ContainerLaunchSpec, FfiError, HostProbe, LeakFinding, SensorSample,
 };
 use asl_modules::{
-    audit_module_props, builtin_module_catalog, compose_lowerdirs, detect_overlay_conflicts,
-    merge_system_props, InstalledModule, ModuleCatalogTemplate, ModuleConflict, ModuleError,
-    ModuleStore,
+    audit_module_props, builtin_module_catalog, check_arch_compatibility, compose_lowerdirs,
+    detect_overlay_conflicts, merge_system_props, InstalledModule, ModuleCatalogTemplate,
+    ModuleConflict, ModuleError, ModuleStore,
 };
 use asl_spoof::{builtin_presets, find_preset, render_resetprop_from_props, SpoofError, SpoofProfile};
 use chrono::Utc;
@@ -74,6 +74,8 @@ pub struct PreparedRuntime {
     pub combined_props: String,
     pub leak_findings: Vec<LeakFinding>,
     pub conflicts: Vec<ModuleConflict>,
+    #[serde(default)]
+    pub arch_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,8 +482,31 @@ impl AslEngine {
     ) -> Result<(InstanceConfig, SpoofProfile), RuntimeError> {
         let mut inst = self.get_instance(instance_id)?;
         let current = self.get_spoof_profile(&inst.spoof_profile_id)?;
-        let mut editable = if current.is_preset {
-            let custom_id = format!("custom-{instance_id}");
+        let all_instances = self.list_instances()?;
+        let shared_with_other = all_instances
+            .iter()
+            .any(|other| other.id != inst.id && other.spoof_profile_id == current.id);
+
+        let mut editable = if current.is_preset || shared_with_other {
+            let base_id = format!("custom-{instance_id}");
+            let custom_id = if all_instances
+                .iter()
+                .any(|other| other.id != inst.id && other.spoof_profile_id == base_id)
+            {
+                let mut idx = 2usize;
+                loop {
+                    let cand = format!("{base_id}-{idx}");
+                    if !all_instances
+                        .iter()
+                        .any(|other| other.id != inst.id && other.spoof_profile_id == cand)
+                    {
+                        break cand;
+                    }
+                    idx += 1;
+                }
+            } else {
+                base_id
+            };
             current.to_custom(custom_id, format!("{} ({})", current.name, inst.name))
         } else {
             current
@@ -670,7 +695,11 @@ impl AslEngine {
 
         let ordered_modules = self.modules.resolve_ordered(&inst.enabled_module_ids)?;
         let conflicts = detect_overlay_conflicts(&ordered_modules);
+        let arch_warnings = check_arch_compatibility(&ordered_modules, inst.arch);
         let lowerdirs = compose_lowerdirs(&ordered_modules)?;
+
+        // Stage enabled modules into container /data/adb/modules/<id> so init.asl.rc & Zygisk find them
+        stage_enabled_modules(&paths.userdata_dir, &ordered_modules)?;
 
         // Merge module system.prop overrides into asl-spoof.prop and resetprop.sh
         let mut combined_props = profile.render_props(inst.arch);
@@ -684,7 +713,11 @@ impl AslEngine {
         fs::write(&paths.spoof_props_path, &combined_props)?;
         fs::write(&paths.resetprop_script_path, render_resetprop_from_props(&combined_props))?;
         if !inst.adb.authorized_keys.is_empty() {
-            fs::write(&paths.adb_keys_path, format!("{}\n", inst.adb.authorized_keys.join("\n")))?;
+            let keys_body = format!("{}\n", inst.adb.authorized_keys.join("\n"));
+            fs::write(&paths.adb_keys_path, &keys_body)?;
+            let container_adb_dir = paths.userdata_dir.join("misc").join("adb");
+            fs::create_dir_all(&container_adb_dir)?;
+            fs::write(container_adb_dir.join("adb_keys"), keys_body)?;
         }
 
         let mut leak_findings = scan_emulator_leaks(&combined_props)?;
@@ -702,6 +735,9 @@ impl AslEngine {
             &inst.enabled_module_ids,
         )?;
         materialize_control_scripts(&paths.runtime_dir, &scripts)?;
+        set_unix_script_executable(&paths.resetprop_script_path)?;
+        set_unix_script_executable(&paths.early_bind_script_path)?;
+        set_unix_script_executable(&paths.shizuku_starter_path)?;
 
         Ok(PreparedRuntime {
             instance_id: inst.id,
@@ -711,6 +747,7 @@ impl AslEngine {
             combined_props,
             leak_findings,
             conflicts,
+            arch_warnings,
         })
     }
 
@@ -906,6 +943,61 @@ impl AslEngine {
     }
 }
 
+fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), RuntimeError> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let dst_path = dst.join(entry.file_name());
+        if meta.is_dir() {
+            copy_dir_no_symlinks(&src_path, &dst_path)?;
+        } else {
+            fs::copy(&src_path, &dst_path)?;
+            if dst_path.extension().and_then(|e| e.to_str()) == Some("sh") {
+                set_unix_script_executable(&dst_path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stage_enabled_modules(
+    userdata_dir: &Path,
+    ordered_modules: &[InstalledModule],
+) -> Result<(), RuntimeError> {
+    let adb_modules_dir = userdata_dir.join("adb").join("modules");
+    if adb_modules_dir.exists() {
+        fs::remove_dir_all(&adb_modules_dir)?;
+    }
+    fs::create_dir_all(&adb_modules_dir)?;
+    for m in ordered_modules {
+        let dst = adb_modules_dir.join(&m.meta.id);
+        copy_dir_no_symlinks(&m.install_dir, &dst)?;
+    }
+    Ok(())
+}
+
+fn set_unix_script_executable(path: &Path) -> Result<(), RuntimeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.exists() {
+            let mut perms = fs::metadata(path)?.permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms)?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1014,11 +1106,48 @@ mod tests {
             .clone_instance("tab-s9", "tab-custom-clone", "Tab Custom Clone")
             .unwrap();
         assert_eq!(custom_clone.spoof_profile_id, custom.id);
+
+        // Randomizing a clone must isolate its spoof profile instead of mutating parent's IDs
+        let parent_before = engine.get_spoof_profile(&custom.id).unwrap();
+        let (clone_after_inst, clone_after_prof) = engine
+            .randomize_instance_spoof_ids("tab-custom-clone", 4242)
+            .unwrap();
+        assert_ne!(clone_after_inst.spoof_profile_id, custom.id);
+        let parent_after = engine.get_spoof_profile(&custom.id).unwrap();
+        assert_eq!(parent_before.radio.imei1, parent_after.radio.imei1);
+        assert_ne!(clone_after_prof.radio.imei1, parent_after.radio.imei1);
+
+        // Enabled modules are staged into userdata/adb/modules/<id> and pruned when disabled
+        engine.install_builtin_module("play-integrity-fix-asl").unwrap();
+        engine
+            .set_instance_module_enabled("tab-s9", "play-integrity-fix-asl", true)
+            .unwrap();
+        let prep_mod = engine.prepare_runtime("tab-s9").unwrap();
+        assert!(prep_mod
+            .paths
+            .userdata_dir
+            .join("adb/modules/play-integrity-fix-asl/post-fs-data.sh")
+            .is_file());
+        engine
+            .set_instance_module_enabled("tab-s9", "play-integrity-fix-asl", false)
+            .unwrap();
+        let prep_unmod = engine.prepare_runtime("tab-s9").unwrap();
+        assert!(!prep_unmod
+            .paths
+            .userdata_dir
+            .join("adb/modules/play-integrity-fix-asl")
+            .exists());
+
+        // Re-clone before delete test so both parent and clone share a deleted custom profile
+        let custom_clone2 = engine
+            .clone_instance("tab-s9", "tab-custom-clone-2", "Tab Custom Clone 2")
+            .unwrap();
+        assert_eq!(custom_clone2.spoof_profile_id, custom.id);
         engine.delete_custom_spoof_profile(&custom.id).unwrap();
         let reverted_main = engine.get_instance("tab-s9").unwrap();
-        let reverted_clone = engine.get_instance("tab-custom-clone").unwrap();
+        let reverted_clone = engine.get_instance("tab-custom-clone-2").unwrap();
         assert_eq!(reverted_main.spoof_profile_id, "samsung-s24-ultra");
         assert_eq!(reverted_clone.spoof_profile_id, "samsung-s24-ultra");
-        assert!(engine.prepare_runtime("tab-custom-clone").is_ok());
+        assert!(engine.prepare_runtime("tab-custom-clone-2").is_ok());
     }
 }

@@ -42,6 +42,8 @@ static void test_imei_and_iccid_luhn() {
 static void test_mac_validation() {
     ASL_CHECK(asl_validate_mac("02:4A:11:9B:C0:7F", 1) == 1);
     ASL_CHECK(asl_validate_mac("01:4A:11:9B:C0:7F", 1) == 0); // multicast bit set
+    ASL_CHECK(asl_validate_mac("00:00:00:00:00:00", 1) == 0); // all-zero unicast invalid
+    ASL_CHECK(asl_validate_mac("00:00:00:00:00:00", 0) == 1);
     ASL_CHECK(asl_validate_mac("01:4A:11:9B:C0:7F", 0) == 1);
     ASL_CHECK(asl_validate_mac("ZZ:4A:11:9B:C0:7F", 0) == 0);
     ASL_CHECK(asl_validate_mac("02:4A:11:9B:C0", 0) == 0);

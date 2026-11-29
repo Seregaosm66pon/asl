@@ -99,7 +99,7 @@ pub fn generate_control_scripts(
                  fi\n\
              done\n\
          fi\n\
-         if [ -x /vendor/bin/resetprop ] && [ -f /vendor/asl-spoof.prop ]; then\n\
+         if [ -f /vendor/bin/resetprop.sh ] && [ -f /vendor/asl-spoof.prop ]; then\n\
              sh /vendor/bin/resetprop.sh 2>/dev/null || true\n\
          fi\n",
     );
@@ -163,9 +163,10 @@ pub fn generate_control_scripts(
 
     rc.push_str("on post-fs-data\n");
     rc.push_str("    mkdir /data/adb/asl 0700 root root\n");
+    rc.push_str("    mkdir /data/adb/modules 0755 root root\n");
     for mod_id in module_ids {
         rc.push_str(&format!(
-            "    exec - root root -- /system/bin/sh /data/adb/modules/{mod_id}/post-fs-data.sh\n"
+            "    exec - root root -- /system/bin/sh -c \"[ -f /data/adb/modules/{mod_id}/post-fs-data.sh ] && sh /data/adb/modules/{mod_id}/post-fs-data.sh || true\"\n"
         ));
     }
     rc.push('\n');
@@ -185,18 +186,33 @@ pub fn generate_control_scripts(
 
     if root.enabled {
         rc.push_str(&format!("    setprop persist.asl.root.mode {root_mode_str}\n"));
+        rc.push_str(&format!(
+            "    setprop persist.asl.hide.mount_ns {}\n",
+            if root.hide_root { "1" } else { "0" }
+        ));
         rc.push_str("    start asl_sud\n");
     } else {
         rc.push_str("    setprop persist.asl.root.mode disabled\n");
+        rc.push_str("    setprop persist.asl.hide.mount_ns 0\n");
         rc.push_str("    stop asl_sud\n");
     }
 
-    if shizuku.enabled && shizuku.auto_start {
-        rc.push_str("    start asl_shizuku\n");
+    if shizuku.enabled {
+        let shz_mode = match shizuku.mode {
+            ShizukuMode::RootBacked => "root_backed",
+            ShizukuMode::AdbBacked => "adb_backed",
+        };
+        rc.push_str(&format!("    setprop persist.asl.shizuku.mode {shz_mode}\n"));
+        if shizuku.auto_start {
+            rc.push_str("    start asl_shizuku\n");
+        }
+    } else {
+        rc.push_str("    setprop persist.asl.shizuku.mode disabled\n");
+        rc.push_str("    stop asl_shizuku\n");
     }
     for mod_id in module_ids {
         rc.push_str(&format!(
-            "    exec - root root -- /system/bin/sh /data/adb/modules/{mod_id}/service.sh\n"
+            "    exec - root root -- /system/bin/sh -c \"[ -f /data/adb/modules/{mod_id}/service.sh ] && sh /data/adb/modules/{mod_id}/service.sh || true\"\n"
         ));
     }
     rc.push('\n');
