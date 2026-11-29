@@ -156,6 +156,18 @@ const MODULES = [
 
 const LEAK_TOKENS = ["goldfish", "ranchu", "qemu", "vbox", "bluestacks", "bstk", "nox", "ldplayer", "memu", "genymotion", "waydroid", "sdk_gphone", "generic_x86", "test-keys", "ro.debuggable=1", "ro.kernel.qemu=1"];
 
+function containsNoxArtifact(lower) {
+  let pos = 0;
+  while ((pos = lower.indexOf("nox", pos)) !== -1) {
+    if (pos > 0 && (lower[pos - 1] === "k" || lower[pos - 1] === "i")) {
+      pos += 3;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 function scanEmulatorLeaks(propsText) {
   const found = [];
   for (const rawLine of propsText.split(/\r?\n/)) {
@@ -166,7 +178,13 @@ function scanEmulatorLeaks(propsText) {
     const qemuDisabled = compact === "ro.kernel.qemu=0" || compact === "ro.boot.qemu=0";
     for (const tok of LEAK_TOKENS) {
       if (qemuDisabled && tok === "qemu") continue;
-      if (lower.includes(tok) && !found.includes(tok)) {
+      const matched =
+        tok === "nox"
+          ? containsNoxArtifact(lower)
+          : tok === "ro.debuggable=1" || tok === "ro.kernel.qemu=1"
+            ? compact.includes(tok)
+            : lower.includes(tok);
+      if (matched && !found.includes(tok)) {
         found.push(tok);
       }
     }
@@ -336,10 +354,12 @@ function renderAll() {
 
   // ADB / Root / Shizuku RC
   const adbOn = document.getElementById("chk-adb").checked;
-  const adbPort = document.getElementById("in-adb-port").value || "5555";
+  const rawPort = Number.parseInt(document.getElementById("in-adb-port").value, 10);
+  const adbPort = Number.isFinite(rawPort) ? Math.min(65535, Math.max(1024, rawPort)) : 5555;
   const wireless = document.getElementById("chk-wireless").checked;
   const rootOn = document.getElementById("chk-root").checked;
   const rootMode = document.getElementById("sel-root-mode").value;
+  const hideRoot = document.getElementById("chk-hide-root").checked;
   const shizukuOn = document.getElementById("chk-shizuku").checked;
   const shizukuAuto = document.getElementById("chk-shizuku-auto").checked;
 
@@ -352,15 +372,21 @@ function renderAll() {
     adbOn ? `    setprop service.adb.tcp.port ${adbPort}` : "    setprop service.adb.tcp.port -1",
     adbOn && wireless ? "    setprop persist.adb.tls_server.enable 1" : "    setprop persist.adb.tls_server.enable 0",
     adbOn ? "    start adbd" : "    stop adbd",
-    rootOn ? `    setprop persist.asl.root.mode ${rootMode}\n    start asl_sud` : "    stop asl_sud",
+    rootOn
+      ? `    setprop persist.asl.root.mode ${rootMode}\n    setprop persist.asl.hide.mount_ns ${hideRoot ? "1" : "0"}\n    start asl_sud`
+      : "    stop asl_sud",
     shizukuOn && shizukuAuto ? "    start asl_shizuku" : "    # Shizuku manual trigger",
   ].join("\n");
   document.getElementById("out-init-rc").textContent = rc;
 
   // Phone mirror
+  const isCustomName = state.brand !== preset.brand || state.model !== preset.model;
+  const displayTitle = isCustomName
+    ? `${state.brand || "Custom"} ${state.model || "Device"}`.trim()
+    : preset.name;
   document.getElementById("ph-carrier").textContent = `${state.carrier} 5G`;
-  document.getElementById("ph-badges").textContent = `${rootOn ? "#SU • " : ""}${shizukuOn ? "SHZ • " : ""}86%`;
-  document.getElementById("ph-device-name").textContent = preset.name;
+  document.getElementById("ph-badges").textContent = `${rootOn ? (hideRoot ? "#SU(H) • " : "#SU • ") : ""}${shizukuOn ? "SHZ • " : ""}86%`;
+  document.getElementById("ph-device-name").textContent = displayTitle;
   document.getElementById("ph-soc").textContent = `${state.soc} • ${state.gpu}`;
   document.getElementById("ph-model").textContent = state.model;
   document.getElementById("ph-android").textContent = `${state.release} (SDK ${state.sdk})`;
@@ -369,8 +395,18 @@ function renderAll() {
   document.getElementById("ph-mods").textContent = `${enabledMods.length} Active`;
   document.getElementById("ph-adb").textContent = adbOn ? `127.0.0.1:${adbPort}` : "Disabled";
 
-  renderPresetButtons();
-  renderModuleList();
+  updatePresetActiveClasses();
+}
+
+function updatePresetActiveClasses() {
+  const buttons = document.querySelectorAll("#preset-grid .preset-btn");
+  if (buttons.length !== PRESETS.length) {
+    renderPresetButtons();
+    return;
+  }
+  buttons.forEach((btn, idx) => {
+    btn.classList.toggle("active", idx === state.presetIdx);
+  });
 }
 
 function renderPresetButtons() {
@@ -451,4 +487,6 @@ document.getElementById("btn-randomize").addEventListener("click", () => {
   });
 });
 
+renderPresetButtons();
+renderModuleList();
 loadPreset(0);

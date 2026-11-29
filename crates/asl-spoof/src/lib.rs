@@ -229,6 +229,17 @@ fn gen_alnum_upper(seed: u64, len: usize) -> String {
     out
 }
 
+fn gen_safe_serialno(seed: u64, len: usize) -> String {
+    const FORBIDDEN: [&str; 6] = ["NOX", "MEMU", "BSTK", "VBOX", "QEMU", "AVD"];
+    let mut attempt = 0u64;
+    loop {
+        let candidate = gen_alnum_upper(seed.wrapping_add(attempt.wrapping_mul(0x9E37)), len);
+        if !FORBIDDEN.iter().any(|tok| candidate.contains(tok)) {
+            return candidate;
+        }
+        attempt = attempt.wrapping_add(1);
+    }
+}
 fn gen_uuid_deterministic(seed: u64) -> String {
     let mut s = seed ^ 0x5555_4944_3434;
     let hi = splitmix64(&mut s);
@@ -276,7 +287,7 @@ fn build_ids_and_radio(
         android_id: gen_hex(seed ^ 0xE101, 16),
         gsf_id: gen_digits(seed ^ 0xE202, 19, true),
         advertising_id: gen_uuid_deterministic(seed ^ 0xE303),
-        serialno: gen_alnum_upper(seed ^ 0xE404, 12),
+        serialno: gen_safe_serialno(seed ^ 0xE404, 12),
         boot_id: gen_uuid_deterministic(seed ^ 0xE505),
         drm_widevine_id: gen_hex(seed ^ 0xE606, 32),
     };
@@ -328,7 +339,7 @@ impl SpoofProfile {
         self.ids.android_id = gen_hex(seed ^ 0x4004, 16);
         self.ids.gsf_id = gen_digits(seed ^ 0x5005, 19, true);
         self.ids.advertising_id = gen_uuid_deterministic(seed ^ 0x6006);
-        self.ids.serialno = gen_alnum_upper(seed ^ 0x7007, 12);
+        self.ids.serialno = gen_safe_serialno(seed ^ 0x7007, 12);
         self.ids.boot_id = gen_uuid_deterministic(seed ^ 0x8008);
         self.ids.drm_widevine_id = gen_hex(seed ^ 0x9009, 32);
         self.sensor.seed = seed;
@@ -426,18 +437,7 @@ impl SpoofProfile {
     }
 
     pub fn render_resetprop_script(&self, arch: HostArch) -> String {
-        let mut out = String::from("#!/system/bin/sh\n# ASL post-fs-data resetprop injection\n");
-        let props = self.render_props(arch);
-        for line in props.lines() {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                let escaped = v.replace('\'', "'\\''");
-                out.push_str(&format!("resetprop -n '{k}' '{escaped}' 2>/dev/null || true\n"));
-            }
-        }
-        out
+        render_resetprop_from_props(&self.render_props(arch))
     }
 
     pub fn render_cpuinfo(&self, arch: HostArch, cores: u32) -> Result<String, SpoofError> {
@@ -461,8 +461,36 @@ impl SpoofProfile {
     }
 
     pub fn validate(&self, arch: HostArch, cores: u32, ram_mb: u64) -> Result<(), SpoofError> {
-        if self.build.brand.trim().is_empty() || self.build.model.trim().is_empty() || self.build.device.trim().is_empty() {
-            return Err(SpoofError::Validation("brand, model, and device must not be empty".into()));
+        let required_fields = [
+            ("build.brand", self.build.brand.as_str()),
+            ("build.manufacturer", self.build.manufacturer.as_str()),
+            ("build.model", self.build.model.as_str()),
+            ("build.device", self.build.device.as_str()),
+            ("build.product", self.build.product.as_str()),
+            ("build.hardware", self.build.hardware.as_str()),
+            ("build.soc_model", self.build.soc_model.as_str()),
+            ("build.android_release", self.build.android_release.as_str()),
+            ("build.build_id", self.build.build_id.as_str()),
+            ("build.incremental", self.build.incremental.as_str()),
+            ("build.build_type", self.build.build_type.as_str()),
+            ("build.build_tags", self.build.build_tags.as_str()),
+            ("ids.serialno", self.ids.serialno.as_str()),
+        ];
+        for (field, val) in required_fields {
+            if val.trim().is_empty() || val.contains(['\n', '\r']) {
+                return Err(SpoofError::Validation(format!(
+                    "{field} must be non-empty single-line text"
+                )));
+            }
+        }
+        if !(21..=99).contains(&self.build.sdk_int) {
+            return Err(SpoofError::Validation("build.sdk_int must be in 21..=99".into()));
+        }
+        if self.radio.tac8.len() != 8 || !self.radio.tac8.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(SpoofError::Validation("radio.tac8 must be exactly 8 ASCII digits".into()));
+        }
+        if self.radio.iin6.len() != 6 || !self.radio.iin6.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(SpoofError::Validation("radio.iin6 must be exactly 6 ASCII digits".into()));
         }
         if !validate_imei_luhn(&self.radio.imei1) {
             return Err(SpoofError::Validation(format!("IMEI1 failed Luhn validation: {}", self.radio.imei1)));
@@ -490,6 +518,20 @@ impl SpoofProfile {
         }
         if !(2800..=5000).contains(&self.battery.voltage_mv) {
             return Err(SpoofError::Validation("battery.voltage_mv must be in 2800..=5000".into()));
+        }
+        if !self.sensor.latitude_deg.is_finite() || !(-90.0..=90.0).contains(&self.sensor.latitude_deg) {
+            return Err(SpoofError::Validation("sensor.latitude_deg must be in -90..=90".into()));
+        }
+        if !self.sensor.longitude_deg.is_finite() || !(-180.0..=180.0).contains(&self.sensor.longitude_deg) {
+            return Err(SpoofError::Validation("sensor.longitude_deg must be in -180..=180".into()));
+        }
+        if !self.sensor.altitude_m.is_finite() || !self.sensor.speed_mps.is_finite() || !self.sensor.bearing_deg.is_finite() {
+            return Err(SpoofError::Validation("sensor numeric fields must be finite".into()));
+        }
+        for (k, v) in &self.extra_props {
+            if k.trim().is_empty() || k.contains(['\n', '\r', '=']) || v.contains(['\n', '\r']) {
+                return Err(SpoofError::Validation(format!("invalid extra_props entry '{k}'")));
+            }
         }
         let _ = self.render_cpuinfo(arch, cores)?;
         let _ = self.render_meminfo(ram_mb)?;
@@ -538,6 +580,20 @@ impl SpoofProfile {
     pub fn step_sensors(&self, tick_ms: u64, shake_impulse: bool) -> Result<SensorSample, SpoofError> {
         Ok(step_sensors(&self.sensor, tick_ms, shake_impulse)?)
     }
+}
+
+pub fn render_resetprop_from_props(props: &str) -> String {
+    let mut out = String::from("#!/system/bin/sh\n# ASL post-fs-data resetprop injection\n");
+    for line in props.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=') {
+            let escaped = v.replace('\'', "'\\''");
+            out.push_str(&format!("resetprop -n '{k}' '{escaped}' 2>/dev/null || true\n"));
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1045,5 +1101,24 @@ mod tests {
         custom.build.hardware = "ranchu".into();
         let err = custom.validate(HostArch::X86_64, 8, 8192).unwrap_err();
         assert!(matches!(err, SpoofError::LeakDetected(_)));
+    }
+
+    #[test]
+    fn randomize_never_collides_with_leak_tokens_across_20000_seeds() {
+        let mut p = find_preset("samsung-s24-ultra").unwrap().to_custom("stress", "Stress");
+        p.extra_props.insert("ro.config.knox".into(), "v30".into());
+        for seed in 0..20_000u64 {
+            p.randomize_identifiers(seed).unwrap();
+            p.validate(HostArch::X86_64, 8, 12288)
+                .unwrap_or_else(|e| panic!("seed {seed} (serial {}) failed: {e}", p.ids.serialno));
+        }
+
+        // Invalid fields must be rejected cleanly
+        let mut bad = p.clone();
+        bad.radio.tac8 = "123".into();
+        assert!(matches!(bad.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
+        let mut bad_lat = p.clone();
+        bad_lat.sensor.latitude_deg = 95.0;
+        assert!(matches!(bad_lat.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
     }
 }

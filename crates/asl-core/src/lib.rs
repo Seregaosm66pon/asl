@@ -305,11 +305,18 @@ impl InstanceConfig {
         spoof_profile_id: impl Into<String>,
     ) -> Result<Self, CoreError> {
         let id = id.into();
+        let name = name.into();
         validate_instance_id(&id)?;
+        if name.trim().is_empty() {
+            return Err(CoreError::InvalidIdentifier(
+                name,
+                "instance name must not be empty",
+            ));
+        }
         let now = Utc::now();
         Ok(Self {
             id,
-            name: name.into(),
+            name,
             arch,
             android_version: "14".into(),
             cpu_cores: 8,
@@ -332,6 +339,12 @@ impl InstanceConfig {
 
     pub fn validate(&self) -> Result<(), CoreError> {
         validate_instance_id(&self.id)?;
+        if self.name.trim().is_empty() {
+            return Err(CoreError::InvalidIdentifier(
+                self.name.clone(),
+                "instance name must not be empty",
+            ));
+        }
         validate_resources(self.cpu_cores, self.memory_mb)?;
         self.display.validate()?;
         if self.adb.enabled {
@@ -369,6 +382,8 @@ pub struct InstancePaths {
     pub su_policy_path: PathBuf,
     pub shizuku_starter_path: PathBuf,
     pub early_bind_script_path: PathBuf,
+    pub resetprop_script_path: PathBuf,
+    pub adb_keys_path: PathBuf,
     pub logs_dir: PathBuf,
     pub container_log_path: PathBuf,
     pub staged_apks_dir: PathBuf,
@@ -393,6 +408,8 @@ impl InstancePaths {
             su_policy_path: runtime_dir.join("su_policy.json"),
             shizuku_starter_path: runtime_dir.join("shizuku_starter.sh"),
             early_bind_script_path: runtime_dir.join("asl-early-bind.sh"),
+            resetprop_script_path: runtime_dir.join("resetprop.sh"),
+            adb_keys_path: runtime_dir.join("adb_keys"),
             container_log_path: logs_dir.join("container.log"),
             staged_apks_dir: base_dir.join("staged_apks"),
             runtime_dir,
@@ -401,7 +418,7 @@ impl InstancePaths {
         })
     }
 
-    pub fn all_dirs(&self) -> [&Path; 8] {
+    pub fn all_dirs(&self) -> [&Path; 9] {
         [
             &self.base_dir,
             &self.rootfs_dir,
@@ -411,6 +428,7 @@ impl InstancePaths {
             &self.runtime_dir,
             &self.battery_dir,
             &self.logs_dir,
+            &self.staged_apks_dir,
         ]
     }
 }

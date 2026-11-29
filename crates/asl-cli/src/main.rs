@@ -81,8 +81,8 @@ enum InstanceCmd {
         id: String,
         #[arg(long)]
         name: String,
-        #[arg(long, value_enum, default_value_t = ArchArg::X86_64)]
-        arch: ArchArg,
+        #[arg(long, value_enum)]
+        arch: Option<ArchArg>,
         #[arg(long, default_value = "samsung-s24-ultra")]
         preset: String,
     },
@@ -107,6 +107,10 @@ enum InstanceCmd {
         #[arg(long)]
         name: String,
     },
+    InstallApk {
+        id: String,
+        path: PathBuf,
+    },
     Delete {
         id: String,
     },
@@ -115,10 +119,49 @@ enum InstanceCmd {
     },
 }
 
+#[derive(Args)]
+struct CreateCustomArgs {
+    #[arg(long)]
+    base: String,
+    id: String,
+    #[arg(long)]
+    name: String,
+    #[arg(long)]
+    brand: Option<String>,
+    #[arg(long)]
+    model: Option<String>,
+    #[arg(long)]
+    device: Option<String>,
+    #[arg(long)]
+    hardware: Option<String>,
+    #[arg(long)]
+    soc: Option<String>,
+    #[arg(long)]
+    gpu: Option<String>,
+    #[arg(long)]
+    release: Option<String>,
+    #[arg(long)]
+    sdk: Option<u32>,
+    #[arg(long)]
+    imei1: Option<String>,
+    #[arg(long)]
+    mac: Option<String>,
+    #[arg(long)]
+    android_id: Option<String>,
+    #[arg(long)]
+    lat: Option<f64>,
+    #[arg(long)]
+    lon: Option<f64>,
+}
+
 #[derive(Subcommand)]
 enum SpoofCmd {
     Presets,
     Show {
+        id: String,
+    },
+    CreateCustom(Box<CreateCustomArgs>),
+    Delete {
         id: String,
     },
     Apply {
@@ -249,11 +292,17 @@ struct RootArgs {
     #[arg(long, value_enum)]
     policy: Option<SuPolicyArg>,
     #[arg(long)]
+    mount_ns: Option<bool>,
+    #[arg(long)]
     hide_root: Option<bool>,
     #[arg(long)]
     grant_package: Option<String>,
     #[arg(long)]
     revoke_package: Option<String>,
+    #[arg(long)]
+    deny_package: Option<String>,
+    #[arg(long)]
+    undeny_package: Option<String>,
 }
 
 #[derive(Args)]
@@ -338,8 +387,16 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
             }
             InstanceCmd::Create { id, name, arch, preset } => {
+                let resolved_arch = match arch {
+                    Some(a) => a.into(),
+                    None => engine
+                        .probe_host()
+                        .ok()
+                        .and_then(|p| HostArch::from_str_loose(&p.host_arch))
+                        .unwrap_or(HostArch::X86_64),
+                };
                 let inst = engine
-                    .create_instance(&id, &name, arch.into(), &preset)
+                    .create_instance(&id, &name, resolved_arch, &preset)
                     .map_err(|e| e.to_string())?;
                 if cli.json {
                     println!("{}", serde_json::to_string_pretty(&inst).unwrap());
@@ -382,6 +439,10 @@ fn run(cli: Cli) -> Result<(), String> {
                 let inst = engine.clone_instance(&source_id, &new_id, &name).map_err(|e| e.to_string())?;
                 println!("{}", serde_json::to_string_pretty(&inst).unwrap());
             }
+            InstanceCmd::InstallApk { id, path } => {
+                let rep = engine.stage_or_install_apk(&id, &path).map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+            }
             InstanceCmd::Delete { id } => {
                 engine.delete_instance(&id).map_err(|e| e.to_string())?;
                 println!("Deleted instance '{id}'");
@@ -408,6 +469,52 @@ fn run(cli: Cli) -> Result<(), String> {
             SpoofCmd::Show { id } => {
                 let p = engine.get_spoof_profile(&id).map_err(|e| e.to_string())?;
                 println!("{}", serde_json::to_string_pretty(&p).unwrap());
+            }
+            SpoofCmd::CreateCustom(args) => {
+                let CreateCustomArgs {
+                    base,
+                    id,
+                    name,
+                    brand,
+                    model,
+                    device,
+                    hardware,
+                    soc,
+                    gpu,
+                    release,
+                    sdk,
+                    imei1,
+                    mac,
+                    android_id,
+                    lat,
+                    lon,
+                } = *args;
+                let mut custom = engine
+                    .get_spoof_profile(&base)
+                    .map_err(|e| e.to_string())?
+                    .to_custom(id, name);
+                if let Some(v) = brand { custom.build.brand = v; }
+                if let Some(v) = model { custom.build.model = v; }
+                if let Some(v) = device { custom.build.device = v; }
+                if let Some(v) = hardware { custom.build.hardware = v; }
+                if let Some(v) = soc { custom.build.soc_model = v; }
+                if let Some(v) = gpu {
+                    custom.gpu.gl_renderer = v.clone();
+                    custom.gpu.vulkan_device_name = v;
+                }
+                if let Some(v) = release { custom.build.android_release = v; }
+                if let Some(v) = sdk { custom.build.sdk_int = v; }
+                if let Some(v) = imei1 { custom.radio.imei1 = v; }
+                if let Some(v) = mac { custom.radio.wifi_mac = v; }
+                if let Some(v) = android_id { custom.ids.android_id = v; }
+                if let Some(v) = lat { custom.sensor.latitude_deg = v; }
+                if let Some(v) = lon { custom.sensor.longitude_deg = v; }
+                let saved = engine.save_custom_spoof_profile(custom).map_err(|e| e.to_string())?;
+                println!("{}", serde_json::to_string_pretty(&saved).unwrap());
+            }
+            SpoofCmd::Delete { id } => {
+                engine.delete_custom_spoof_profile(&id).map_err(|e| e.to_string())?;
+                println!("Deleted custom spoof profile '{id}'");
             }
             SpoofCmd::Apply { instance, profile, sync_hw } => {
                 let inst = engine
@@ -545,6 +652,9 @@ fn run(cli: Cli) -> Result<(), String> {
                 if let Some(p) = args.policy {
                     inst.root.policy = p.into();
                 }
+                if let Some(mns) = args.mount_ns {
+                    inst.root.mount_namespace_isolation = mns;
+                }
                 if let Some(h) = args.hide_root {
                     inst.root.hide_root = h;
                 }
@@ -554,6 +664,13 @@ fn run(cli: Cli) -> Result<(), String> {
                 }
                 if let Some(pkg) = args.revoke_package {
                     asl_adb_shizuku::revoke_root_package(&mut inst.root, &pkg);
+                }
+                if let Some(pkg) = args.deny_package {
+                    asl_adb_shizuku::deny_root_package(&mut inst.root, &pkg)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(pkg) = args.undeny_package {
+                    asl_adb_shizuku::undeny_root_package(&mut inst.root, &pkg);
                 }
                 let updated = engine
                     .update_root_settings(&args.instance, inst.root)
@@ -634,8 +751,47 @@ mod tests {
                 action: InstanceCmd::Create {
                     id: "cli-pixel".into(),
                     name: "CLI Pixel".into(),
-                    arch: ArchArg::X86_64,
+                    arch: Some(ArchArg::X86_64),
                     preset: "google-pixel-9-pro".into(),
+                },
+            },
+        })
+        .unwrap();
+
+        run(Cli {
+            data_dir: Some(data_dir.clone()),
+            json: false,
+            command: Commands::Spoof {
+                action: SpoofCmd::CreateCustom(Box::new(CreateCustomArgs {
+                    base: "google-pixel-9-pro".into(),
+                    id: "cli-custom-pixel".into(),
+                    name: "CLI Custom Pixel".into(),
+                    brand: Some("google".into()),
+                    model: Some("Pixel 9 Pro XL".into()),
+                    device: None,
+                    hardware: None,
+                    soc: None,
+                    gpu: None,
+                    release: None,
+                    sdk: None,
+                    imei1: None,
+                    mac: None,
+                    android_id: None,
+                    lat: Some(51.5074),
+                    lon: Some(-0.1278),
+                })),
+            },
+        })
+        .unwrap();
+
+        run(Cli {
+            data_dir: Some(data_dir.clone()),
+            json: false,
+            command: Commands::Spoof {
+                action: SpoofCmd::Apply {
+                    instance: "cli-pixel".into(),
+                    profile: "cli-custom-pixel".into(),
+                    sync_hw: false,
                 },
             },
         })
@@ -711,9 +867,12 @@ mod tests {
                     enabled: Some(true),
                     mode: Some(RootModeArg::MagiskDaemon),
                     policy: Some(SuPolicyArg::Allowlist),
+                    mount_ns: Some(true),
                     hide_root: Some(true),
                     grant_package: Some("com.example.tool".into()),
                     revoke_package: None,
+                    deny_package: Some("com.bank.app".into()),
+                    undeny_package: None,
                 }),
             },
         })

@@ -238,8 +238,11 @@ h1 { font-size: clamp(32px, 4.4vw, 52px); line-height: 1.1; margin: 0 0 16px; }
   gap: 4px;
   font-size: 11.5px;
   color: var(--muted);
+  min-width: 0;
 }
 input[type="text"], input[type="number"], select {
+  width: 100%;
+  min-width: 0;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
@@ -347,4 +350,8 @@ th { background: var(--card-alt); color: var(--cyan); }
 @media (max-width: 1020px) {
   .hero-grid, .studio-shell, .arch-grid, .cli-grid, .control-cols { grid-template-columns: 1fr; }
   .preset-grid, .form-grid, .hero-stats { grid-template-columns: repeat(2, 1fr); }
+}
+
+@media (max-width: 600px) {
+  .preset-grid, .form-grid, .hero-stats { grid-template-columns: 1fr; }
 }

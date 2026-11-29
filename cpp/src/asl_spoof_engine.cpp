@@ -63,6 +63,18 @@ int hex_nibble(char c) {
     return -1;
 }
 
+bool valid_single_line(const char* s) {
+    if (s == nullptr || s[0] == '\0') {
+        return false;
+    }
+    for (const char* p = s; *p != '\0'; ++p) {
+        if (*p == '\n' || *p == '\r') {
+            return false;
+        }
+    }
+    return true;
+}
+
 char* alloc_cstr(const std::string& s) {
     char* out = new (std::nothrow) char[s.size() + 1];
     if (!out) {
@@ -189,8 +201,8 @@ int32_t asl_synthesize_cpuinfo(
     const char* part_hex,
     char** out_cpuinfo
 ) {
-    if (soc_model == nullptr || hardware == nullptr || arch == nullptr ||
-        implementer_hex == nullptr || part_hex == nullptr || out_cpuinfo == nullptr) {
+    if (!valid_single_line(soc_model) || !valid_single_line(hardware) || !valid_single_line(arch) ||
+        !valid_single_line(implementer_hex) || !valid_single_line(part_hex) || out_cpuinfo == nullptr) {
         return ASL_ERR_INVALID_ARG;
     }
     *out_cpuinfo = nullptr;

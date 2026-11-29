@@ -11,8 +11,29 @@
 
 namespace {
 
-bool has_non_empty(const char* s) {
-    return s != nullptr && s[0] != '\0';
+bool has_non_empty_single_line(const char* s) {
+    if (s == nullptr || s[0] == '\0') {
+        return false;
+    }
+    for (const char* p = s; *p != '\0'; ++p) {
+        if (*p == '\n' || *p == '\r') {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool contains_nox_artifact(std::string_view lower) {
+    size_t pos = 0;
+    while ((pos = lower.find("nox", pos)) != std::string_view::npos) {
+        if (pos > 0 && (lower[pos - 1] == 'k' || lower[pos - 1] == 'i')) {
+            // Skip legitimate words like "knox" (Samsung Knox) or "equinox"
+            pos += 3;
+            continue;
+        }
+        return true;
+    }
+    return false;
 }
 
 char* alloc_cstr(const std::string& s) {
@@ -76,9 +97,9 @@ int32_t asl_build_fingerprint(
     char* out_buf,
     size_t out_cap
 ) {
-    if (!has_non_empty(brand) || !has_non_empty(product) || !has_non_empty(device) ||
-        !has_non_empty(release) || !has_non_empty(build_id) || !has_non_empty(incremental) ||
-        !has_non_empty(build_type) || !has_non_empty(build_tags) || out_buf == nullptr || out_cap == 0) {
+    if (!has_non_empty_single_line(brand) || !has_non_empty_single_line(product) || !has_non_empty_single_line(device) ||
+        !has_non_empty_single_line(release) || !has_non_empty_single_line(build_id) || !has_non_empty_single_line(incremental) ||
+        !has_non_empty_single_line(build_type) || !has_non_empty_single_line(build_tags) || out_buf == nullptr || out_cap == 0) {
         return ASL_ERR_INVALID_ARG;
     }
 
@@ -180,7 +201,15 @@ int32_t asl_scan_emulator_leaks(const char* prop_text, char** out_findings_json)
             if (is_qemu_disabled_prop && std::strcmp(p.token, "qemu") == 0) {
                 continue;
             }
-            if (lower.find(p.token) != std::string::npos) {
+            bool matched = false;
+            if (std::strcmp(p.token, "nox") == 0) {
+                matched = contains_nox_artifact(lower);
+            } else if (std::strcmp(p.token, "ro.debuggable=1") == 0 || std::strcmp(p.token, "ro.kernel.qemu=1") == 0) {
+                matched = (compact.find(p.token) != std::string::npos);
+            } else {
+                matched = (lower.find(p.token) != std::string::npos);
+            }
+            if (matched) {
                 findings.push_back(Finding{
                     line_no,
                     line,

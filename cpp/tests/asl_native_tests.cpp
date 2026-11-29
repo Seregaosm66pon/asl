@@ -74,16 +74,19 @@ static void test_fingerprint_and_leak_scanner() {
 
     char* clean_json = nullptr;
     ASL_CHECK(asl_scan_emulator_leaks(
-        "ro.hardware=caiman\nro.build.tags=release-keys\nro.kernel.qemu=0\nro.boot.qemu=0\n",
+        "ro.hardware=caiman\nro.build.tags=release-keys\nro.kernel.qemu=0\nro.boot.qemu=0\nro.config.knox=v30\n",
         &clean_json) == ASL_OK);
     ASL_CHECK(clean_json != nullptr);
     ASL_CHECK(std::string(clean_json) == "[]");
     asl_free_string(clean_json);
 
     char* qemu_on_json = nullptr;
-    ASL_CHECK(asl_scan_emulator_leaks("ro.kernel.qemu=1\n", &qemu_on_json) == ASL_OK);
+    ASL_CHECK(asl_scan_emulator_leaks("ro.kernel.qemu=1\nro.debuggable = 1\nro.nox.service=1\n", &qemu_on_json) == ASL_OK);
     ASL_CHECK(qemu_on_json != nullptr);
-    ASL_CHECK(std::string(qemu_on_json).find("ro.kernel.qemu=1") != std::string::npos);
+    std::string qon(qemu_on_json);
+    ASL_CHECK(qon.find("ro.kernel.qemu=1") != std::string::npos);
+    ASL_CHECK(qon.find("ro.debuggable=1") != std::string::npos);
+    ASL_CHECK(qon.find("nox") != std::string::npos);
     asl_free_string(qemu_on_json);
 }
 
@@ -95,6 +98,10 @@ static void test_cpuinfo_meminfo_and_sensors() {
     ASL_CHECK(cpu_str.find("processor\t: 7") != std::string::npos);
     ASL_CHECK(cpu_str.find("Snapdragon 8 Gen 3") != std::string::npos);
     asl_free_string(cpu);
+
+    char* bad_cpu = nullptr;
+    ASL_CHECK(asl_synthesize_cpuinfo("Bad\nInject", "qcom", "aarch64", 4, "0x41", "0xd81", &bad_cpu) == ASL_ERR_INVALID_ARG);
+    ASL_CHECK(bad_cpu == nullptr);
 
     char* mem = nullptr;
     ASL_CHECK(asl_synthesize_meminfo(16384, &mem) == ASL_OK);
@@ -120,6 +127,19 @@ static void test_cpuinfo_meminfo_and_sensors() {
     ASL_CHECK(std::abs(s1.accel_z - 9.80665) < 0.2);
     ASL_CHECK(s2.longitude_deg > s1.longitude_deg);
     ASL_CHECK(std::abs(s2.gyro_x) > 1.0);
+
+    // Extreme altitude & high speed must remain finite and normalize longitude in O(1)
+    AslSensorConfig extreme = cfg;
+    extreme.altitude_m = 60000.0;
+    extreme.speed_mps = 1e9;
+    AslSensorSample s_ext {};
+    ASL_CHECK(asl_step_sensors(&extreme, 5000, 0, &s_ext) == ASL_OK);
+    ASL_CHECK(std::isfinite(s_ext.pressure_hpa) && s_ext.pressure_hpa > 0.0);
+    ASL_CHECK(std::isfinite(s_ext.longitude_deg) && s_ext.longitude_deg >= -180.0 && s_ext.longitude_deg <= 180.0);
+
+    AslSensorConfig bad_nan = cfg;
+    bad_nan.latitude_deg = NAN;
+    ASL_CHECK(asl_step_sensors(&bad_nan, 1000, 0, &s_ext) == ASL_ERR_INVALID_ARG);
 }
 
 static void test_probe_and_container_guard() {

@@ -79,6 +79,11 @@ typedef struct AslContainerLaunchSpec {
     const char* cpuinfo_path;
     const char* meminfo_path;
     const char* battery_dir;
+    const char* init_rc_path;
+    const char* early_bind_script_path;
+    const char* resetprop_script_path;
+    const char* su_policy_path;
+    const char* shizuku_starter_path;
     const char* modules_lowerdirs_colon;
     const char* hostname;
     const char* expected_arch;

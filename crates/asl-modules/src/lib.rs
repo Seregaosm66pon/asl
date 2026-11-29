@@ -542,7 +542,11 @@ impl ModuleStore {
         let prop_text = fs::read_to_string(&prop_file)?;
         let mut meta = parse_module_prop(&prop_text)?;
         let install_dir = self.root_dir.join(&meta.id);
-        if install_dir != src_dir {
+        let same_dir = match (fs::canonicalize(&install_dir), fs::canonicalize(src_dir)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => install_dir == src_dir,
+        };
+        if !same_dir {
             if install_dir.exists() {
                 fs::remove_dir_all(&install_dir)?;
             }
@@ -725,5 +729,14 @@ mod tests {
         );
         let err = store.import_zip(&evil_zip).unwrap_err();
         assert!(matches!(err, ModuleError::UnsafePath(_)));
+
+        // Re-importing already-installed module via relative path must not delete its own files
+        let prev_cwd = std::env::current_dir().unwrap();
+        std::env::set_current_dir(tmp.path().join("modules")).unwrap();
+        let reimported = store.import_directory(Path::new("bindhosts-asl"));
+        std::env::set_current_dir(prev_cwd).unwrap();
+        let reimported = reimported.unwrap();
+        assert_eq!(reimported.meta.id, "bindhosts-asl");
+        assert!(reimported.install_dir.join("system/etc/hosts").is_file());
     }
 }

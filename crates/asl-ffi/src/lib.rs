@@ -84,6 +84,11 @@ pub mod sys {
         pub cpuinfo_path: *const c_char,
         pub meminfo_path: *const c_char,
         pub battery_dir: *const c_char,
+        pub init_rc_path: *const c_char,
+        pub early_bind_script_path: *const c_char,
+        pub resetprop_script_path: *const c_char,
+        pub su_policy_path: *const c_char,
+        pub shizuku_starter_path: *const c_char,
         pub modules_lowerdirs_colon: *const c_char,
         pub hostname: *const c_char,
         pub expected_arch: *const c_char,
@@ -379,6 +384,11 @@ pub struct ContainerLaunchSpec {
     pub cpuinfo_path: Option<String>,
     pub meminfo_path: Option<String>,
     pub battery_dir: Option<String>,
+    pub init_rc_path: Option<String>,
+    pub early_bind_script_path: Option<String>,
+    pub resetprop_script_path: Option<String>,
+    pub su_policy_path: Option<String>,
+    pub shizuku_starter_path: Option<String>,
     pub modules_lowerdirs_colon: Option<String>,
     pub hostname: String,
     pub expected_arch: String,
@@ -625,6 +635,11 @@ pub fn launch_native_container(spec: &ContainerLaunchSpec) -> Result<ContainerLa
     let c_cpu = opt_to_c_string("cpuinfo_path", spec.cpuinfo_path.as_deref())?;
     let c_mem = opt_to_c_string("meminfo_path", spec.meminfo_path.as_deref())?;
     let c_bat = opt_to_c_string("battery_dir", spec.battery_dir.as_deref())?;
+    let c_init_rc = opt_to_c_string("init_rc_path", spec.init_rc_path.as_deref())?;
+    let c_early_bind = opt_to_c_string("early_bind_script_path", spec.early_bind_script_path.as_deref())?;
+    let c_resetprop = opt_to_c_string("resetprop_script_path", spec.resetprop_script_path.as_deref())?;
+    let c_su_policy = opt_to_c_string("su_policy_path", spec.su_policy_path.as_deref())?;
+    let c_shizuku = opt_to_c_string("shizuku_starter_path", spec.shizuku_starter_path.as_deref())?;
     let c_mods = opt_to_c_string("modules_lowerdirs_colon", spec.modules_lowerdirs_colon.as_deref())?;
     let c_host = to_c_string("hostname", &spec.hostname)?;
     let c_arch = to_c_string("expected_arch", &spec.expected_arch)?;
@@ -639,6 +654,11 @@ pub fn launch_native_container(spec: &ContainerLaunchSpec) -> Result<ContainerLa
         cpuinfo_path: c_cpu.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
         meminfo_path: c_mem.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
         battery_dir: c_bat.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+        init_rc_path: c_init_rc.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+        early_bind_script_path: c_early_bind.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+        resetprop_script_path: c_resetprop.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+        su_policy_path: c_su_policy.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+        shizuku_starter_path: c_shizuku.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
         modules_lowerdirs_colon: c_mods.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
         hostname: c_host.as_ptr(),
         expected_arch: c_arch.as_ptr(),
@@ -765,6 +785,11 @@ mod tests {
             cpuinfo_path: None,
             meminfo_path: None,
             battery_dir: None,
+            init_rc_path: None,
+            early_bind_script_path: None,
+            resetprop_script_path: None,
+            su_policy_path: None,
+            shizuku_starter_path: None,
             modules_lowerdirs_colon: None,
             hostname: "asl".into(),
             expected_arch: "x86_64".into(),

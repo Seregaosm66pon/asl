@@ -79,6 +79,9 @@ pub fn generate_control_scripts(
     for pkg in &shizuku.authorized_packages {
         validate_package_name(pkg)?;
     }
+    for mod_id in module_ids {
+        asl_core::validate_module_id(mod_id)?;
+    }
 
     let early_bind_sh = String::from(
         "#!/system/bin/sh\n\
@@ -122,16 +125,21 @@ pub fn generate_control_scripts(
         denylist_packages: &root.denylist_packages,
     })?;
 
-    let authorized_list = shizuku.authorized_packages.join("\n");
+    let auth_block = if shizuku.authorized_packages.is_empty() {
+        String::from(": >/data/adb/asl/shizuku_authorized.txt\n")
+    } else {
+        format!(
+            "cat <<'EOF' >/data/adb/asl/shizuku_authorized.txt\n{}\nEOF\n",
+            shizuku.authorized_packages.join("\n")
+        )
+    };
     let shizuku_starter_sh = match (shizuku.enabled, shizuku.mode) {
         (false, _) => String::from("#!/system/bin/sh\n# Shizuku disabled in ASL settings\nexit 0\n"),
         (true, ShizukuMode::RootBacked) => format!(
             "#!/system/bin/sh\n\
              # ASL Shizuku Auto-Starter (Root-Backed)\n\
              mkdir -p /data/adb/asl\n\
-             cat <<'EOF' >/data/adb/asl/shizuku_authorized.txt\n\
-             {authorized_list}\n\
-             EOF\n\
+             {auth_block}\
              if [ -f /sdcard/Android/data/moe.shizuku.privileged.api/start.sh ]; then\n\
                  sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh\n\
              elif [ -x /data/local/tmp/shizuku_server ]; then\n\
@@ -142,9 +150,7 @@ pub fn generate_control_scripts(
             "#!/system/bin/sh\n\
              # ASL Shizuku Starter (ADB-Backed Bridge on port {port})\n\
              mkdir -p /data/adb/asl\n\
-             cat <<'EOF' >/data/adb/asl/shizuku_authorized.txt\n\
-             {authorized_list}\n\
-             EOF\n\
+             {auth_block}\
              # Triggered from host via: adb -s 127.0.0.1:{port} shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh\n",
             port = adb.port
         ),
@@ -241,6 +247,22 @@ pub fn revoke_root_package(root: &mut RootSettings, pkg: &str) -> bool {
     let before = root.allowlist_packages.len();
     root.allowlist_packages.retain(|p| p != pkg);
     root.allowlist_packages.len() != before
+}
+
+pub fn deny_root_package(root: &mut RootSettings, pkg: &str) -> Result<bool, ControlError> {
+    validate_package_name(pkg)?;
+    if !root.denylist_packages.iter().any(|p| p == pkg) {
+        root.denylist_packages.push(pkg.to_string());
+        root.allowlist_packages.retain(|p| p != pkg);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn undeny_root_package(root: &mut RootSettings, pkg: &str) -> bool {
+    let before = root.denylist_packages.len();
+    root.denylist_packages.retain(|p| p != pkg);
+    root.denylist_packages.len() != before
 }
 
 pub fn authorize_shizuku_package(shizuku: &mut ShizukuSettings, pkg: &str) -> Result<bool, ControlError> {

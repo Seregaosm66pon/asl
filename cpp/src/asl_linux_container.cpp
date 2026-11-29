@@ -101,6 +101,29 @@ bool mkdir_p(const std::string& path) {
     return true;
 }
 
+bool touch_file(const std::string& path, mode_t mode = 0644) {
+    size_t slash = path.rfind('/');
+    if (slash != std::string::npos && slash > 0) {
+        if (!mkdir_p(path.substr(0, slash))) {
+            return false;
+        }
+    }
+    int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_CLOEXEC, mode);
+    if (fd < 0) return false;
+    ::close(fd);
+    return true;
+}
+
+bool bind_mount_file_ro(const char* src, const std::string& dst) {
+    if (src == nullptr || src[0] == '\0' || !path_exists(src)) {
+        return false;
+    }
+    if (!touch_file(dst)) {
+        return false;
+    }
+    return ::mount(src, dst.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr) == 0;
+}
+
 bool write_sysfs_file(const std::string& path, const std::string& value) {
     int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -336,9 +359,12 @@ int32_t asl_launch_native_container(
         return ASL_ERR_PERMISSION_DENIED;
     }
 
-    mkdir_p(spec->userdata_dir);
-    mkdir_p(spec->overlay_merged_dir);
-    mkdir_p(spec->overlay_work_dir);
+    if (!mkdir_p(spec->userdata_dir) || !mkdir_p(spec->overlay_merged_dir) || !mkdir_p(spec->overlay_work_dir)) {
+        out_result->status_code = ASL_ERR_IO;
+        copy_cstr(out_result->message, sizeof(out_result->message),
+                  "Failed to prepare container overlay/userdata directories");
+        return ASL_ERR_IO;
+    }
 
     int binder_ok = 0;
     if (probe.binderfs_available && path_accessible_rw("/dev/binderfs/binder-control")) {
@@ -349,13 +375,16 @@ int32_t asl_launch_native_container(
         binder_ok = (b1 && b2 && b3) ? 1 : 0;
     }
 
+    std::string cg_dir;
+    bool cgroup_ready = false;
     if (probe.cgroup_v2_available) {
-        std::string cg_dir = std::string("/sys/fs/cgroup/asl-") + spec->instance_id;
+        cg_dir = std::string("/sys/fs/cgroup/asl-") + spec->instance_id;
         if (mkdir_p(cg_dir)) {
             uint64_t quota_us = static_cast<uint64_t>(spec->cpu_cores) * 100000ULL;
             write_sysfs_file(cg_dir + "/cpu.max", std::to_string(quota_us) + " 100000\n");
             uint64_t mem_bytes = spec->memory_mb * 1024ULL * 1024ULL;
             write_sysfs_file(cg_dir + "/memory.max", std::to_string(mem_bytes) + "\n");
+            cgroup_ready = true;
         }
     }
 
@@ -407,29 +436,39 @@ int32_t asl_launch_native_container(
             ::_exit(123);
         }
 
+        const std::string merged(spec->overlay_merged_dir);
+        if (binder_ok != 0) {
+            const std::string id(spec->instance_id);
+            const std::string b_src = "/dev/binderfs/asl-" + id + "-binder";
+            const std::string hb_src = "/dev/binderfs/asl-" + id + "-hwbinder";
+            const std::string vb_src = "/dev/binderfs/asl-" + id + "-vndbinder";
+            bind_mount_file_ro(b_src.c_str(), merged + "/dev/binder");
+            bind_mount_file_ro(hb_src.c_str(), merged + "/dev/hwbinder");
+            bind_mount_file_ro(vb_src.c_str(), merged + "/dev/vndbinder");
+        }
+
         if (spec->cpuinfo_path != nullptr && path_exists(spec->cpuinfo_path)) {
-            std::string target = std::string(spec->overlay_merged_dir) + "/proc/cpuinfo";
-            ::mount(spec->cpuinfo_path, target.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr);
-            std::string vendor_target = std::string(spec->overlay_merged_dir) + "/vendor/asl-cpuinfo";
-            ::mount(spec->cpuinfo_path, vendor_target.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr);
+            bind_mount_file_ro(spec->cpuinfo_path, merged + "/proc/cpuinfo");
+            bind_mount_file_ro(spec->cpuinfo_path, merged + "/vendor/asl-cpuinfo");
         }
         if (spec->meminfo_path != nullptr && path_exists(spec->meminfo_path)) {
-            std::string target = std::string(spec->overlay_merged_dir) + "/proc/meminfo";
-            ::mount(spec->meminfo_path, target.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr);
-            std::string vendor_target = std::string(spec->overlay_merged_dir) + "/vendor/asl-meminfo";
-            ::mount(spec->meminfo_path, vendor_target.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr);
+            bind_mount_file_ro(spec->meminfo_path, merged + "/proc/meminfo");
+            bind_mount_file_ro(spec->meminfo_path, merged + "/vendor/asl-meminfo");
         }
-        if (spec->spoof_props_path != nullptr && path_exists(spec->spoof_props_path)) {
-            std::string target = std::string(spec->overlay_merged_dir) + "/vendor/asl-spoof.prop";
-            ::mount(spec->spoof_props_path, target.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr);
-        }
+        bind_mount_file_ro(spec->spoof_props_path, merged + "/vendor/asl-spoof.prop");
+        bind_mount_file_ro(spec->init_rc_path, merged + "/vendor/etc/init/init.asl.rc");
+        bind_mount_file_ro(spec->early_bind_script_path, merged + "/vendor/bin/asl-early-bind.sh");
+        bind_mount_file_ro(spec->resetprop_script_path, merged + "/vendor/bin/resetprop.sh");
+        bind_mount_file_ro(spec->shizuku_starter_path, merged + "/vendor/bin/shizuku_starter.sh");
+        bind_mount_file_ro(spec->su_policy_path, merged + "/data/adb/asl/su_policy.json");
+
         if (spec->battery_dir != nullptr && path_exists(spec->battery_dir)) {
-            std::string vendor_bat = std::string(spec->overlay_merged_dir) + "/vendor/asl-battery";
+            std::string vendor_bat = merged + "/vendor/asl-battery";
             mkdir_p(vendor_bat);
             ::mount(spec->battery_dir, vendor_bat.c_str(), nullptr, MS_BIND | MS_REC | MS_RDONLY, nullptr);
         }
 
-        std::string old_root = std::string(spec->overlay_merged_dir) + "/.asl_old_root";
+        std::string old_root = merged + "/.asl_old_root";
         mkdir_p(old_root);
         if (pivot_root_syscall(spec->overlay_merged_dir, old_root.c_str()) == 0) {
             ::chdir("/");
@@ -444,6 +483,10 @@ int32_t asl_launch_native_container(
         const char* envp[] = {"PATH=/sbin:/system/bin:/system/xbin:/vendor/bin", nullptr};
         ::execve("/init", const_cast<char* const*>(argv), const_cast<char* const*>(envp));
         ::_exit(127);
+    }
+
+    if (cgroup_ready) {
+        write_sysfs_file(cg_dir + "/cgroup.procs", std::to_string(pid) + "\n");
     }
 
     out_result->status_code = ASL_OK;

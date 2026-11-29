@@ -36,10 +36,19 @@ int32_t asl_step_sensors(
     if (cfg == nullptr || out_sample == nullptr) {
         return ASL_ERR_INVALID_ARG;
     }
+    if (!std::isfinite(cfg->latitude_deg) || !std::isfinite(cfg->longitude_deg) ||
+        !std::isfinite(cfg->altitude_m) || !std::isfinite(cfg->speed_mps) ||
+        !std::isfinite(cfg->bearing_deg)) {
+        return ASL_ERR_INVALID_ARG;
+    }
 
     const double t_sec = static_cast<double>(tick_ms) / 1000.0;
-    const double accel_std = (cfg->accel_noise_std >= 0.0) ? cfg->accel_noise_std : 0.02;
-    const double gyro_std = (cfg->gyro_noise_std >= 0.0) ? cfg->gyro_noise_std : 0.004;
+    const double accel_std = (std::isfinite(cfg->accel_noise_std) && cfg->accel_noise_std >= 0.0)
+        ? cfg->accel_noise_std
+        : 0.02;
+    const double gyro_std = (std::isfinite(cfg->gyro_noise_std) && cfg->gyro_noise_std >= 0.0)
+        ? cfg->gyro_noise_std
+        : 0.004;
 
     const double shake_x = (shake_impulse != 0) ? (14.5 * std::sin(t_sec * 37.0)) : 0.0;
     const double shake_y = (shake_impulse != 0) ? (11.2 * std::cos(t_sec * 41.0)) : 0.0;
@@ -59,17 +68,24 @@ int32_t asl_step_sensors(
     out_sample->mag_y = -4.8 + 0.35 * uniform_signed(cfg->seed, tick_ms, 8);
     out_sample->mag_z = -41.9 + 0.35 * uniform_signed(cfg->seed, tick_ms, 9);
 
-    const double base_lux = (cfg->base_light_lux >= 0.0) ? cfg->base_light_lux : 280.0;
+    const double base_lux = (std::isfinite(cfg->base_light_lux) && cfg->base_light_lux >= 0.0)
+        ? cfg->base_light_lux
+        : 280.0;
     out_sample->light_lux = base_lux + 3.0 * std::sin(t_sec * 0.4) + 1.5 * uniform_signed(cfg->seed, tick_ms, 10);
     if (out_sample->light_lux < 0.0) {
         out_sample->light_lux = 0.0;
     }
     out_sample->proximity_cm = 5.0;
 
-    const double sea_hpa = (cfg->base_pressure_hpa > 100.0) ? cfg->base_pressure_hpa : 1013.25;
-    // Barometric altitude adjustment
+    const double sea_hpa = (std::isfinite(cfg->base_pressure_hpa) && cfg->base_pressure_hpa > 100.0)
+        ? cfg->base_pressure_hpa
+        : 1013.25;
+    // Barometric altitude adjustment (clamp lapse ratio to avoid NaN at extreme altitudes)
+    double lapse = 1.0 - (0.0065 * cfg->altitude_m) / 288.15;
+    if (lapse < 0.001) lapse = 0.001;
+    if (lapse > 2.0) lapse = 2.0;
     out_sample->pressure_hpa =
-        sea_hpa * std::pow(1.0 - (0.0065 * cfg->altitude_m) / 288.15, 5.255) +
+        sea_hpa * std::pow(lapse, 5.255) +
         0.04 * uniform_signed(cfg->seed, tick_ms, 11);
 
     // Advance GPS position along bearing if speed > 0
@@ -87,8 +103,9 @@ int32_t asl_step_sensors(
     double new_lon = cfg->longitude_deg + d_lon * (180.0 / kPi);
     if (new_lat > 90.0) new_lat = 90.0;
     if (new_lat < -90.0) new_lat = -90.0;
-    while (new_lon > 180.0) new_lon -= 360.0;
-    while (new_lon < -180.0) new_lon += 360.0;
+    new_lon = std::fmod(new_lon + 180.0, 360.0);
+    if (new_lon < 0.0) new_lon += 360.0;
+    new_lon -= 180.0;
 
     out_sample->latitude_deg = new_lat;
     out_sample->longitude_deg = new_lon;

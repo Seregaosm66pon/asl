@@ -9,7 +9,7 @@ use asl_adb_shizuku::{
 };
 use asl_core::{
     validate_instance_id, validate_module_id, AdbSettings, CoreError, HostArch, InstanceConfig,
-    InstancePaths, InstanceState, RootSettings, ShizukuSettings,
+    InstancePaths, InstanceState, Orientation, RootSettings, ShizukuSettings,
 };
 use asl_ffi::{
     launch_native_container, probe_host_environment, scan_emulator_leaks, stop_native_container,
@@ -20,7 +20,7 @@ use asl_modules::{
     merge_system_props, InstalledModule, ModuleCatalogTemplate, ModuleConflict, ModuleError,
     ModuleStore,
 };
-use asl_spoof::{builtin_presets, find_preset, SpoofError, SpoofProfile};
+use asl_spoof::{builtin_presets, find_preset, render_resetprop_from_props, SpoofError, SpoofProfile};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -237,26 +237,46 @@ impl AslEngine {
         cfg.display.height = profile.default_height;
         cfg.display.dpi = profile.default_dpi;
         cfg.display.refresh_hz = profile.default_hz;
+        cfg.display.orientation = if profile.default_width > profile.default_height {
+            Orientation::Landscape
+        } else {
+            Orientation::Portrait
+        };
         cfg.android_version = profile.build.android_release.clone();
 
         // Assign unused ADB port starting at 5555
-        let mut next_port: u16 = 5555;
-        while all.iter().any(|i| i.adb.port == next_port) && next_port < 65500 {
-            next_port += 2;
-        }
-        cfg.adb.port = next_port;
+        cfg.adb.port = Self::pick_unused_port(&all, 5555);
         cfg.validate()?;
 
         let paths = InstancePaths::for_instance(&self.data_root, id)?;
         for dir in paths.all_dirs() {
             fs::create_dir_all(dir)?;
         }
-        fs::create_dir_all(&paths.staged_apks_dir)?;
 
         all.push(cfg.clone());
         self.save_instances(&all)?;
         self.append_log(id, "Instance created with zero-emulation profile")?;
         Ok(cfg)
+    }
+
+    fn pick_unused_port(instances: &[InstanceConfig], preferred_start: u16) -> u16 {
+        let start = preferred_start.clamp(1024, 65535);
+        for port in (start..=65535).step_by(2) {
+            if !instances.iter().any(|i| i.adb.port == port) {
+                return port;
+            }
+        }
+        for port in 5555..=65535 {
+            if !instances.iter().any(|i| i.adb.port == port) {
+                return port;
+            }
+        }
+        for port in 1024..5555 {
+            if !instances.iter().any(|i| i.adb.port == port) {
+                return port;
+            }
+        }
+        start
     }
 
     pub fn update_instance(&self, mut cfg: InstanceConfig) -> Result<InstanceConfig, RuntimeError> {
@@ -286,10 +306,7 @@ impl AslEngine {
             return Err(RuntimeError::InstanceAlreadyExists(new_id.to_string()));
         }
 
-        let mut next_port = src.adb.port.saturating_add(2);
-        while all.iter().any(|i| i.adb.port == next_port) && next_port < 65500 {
-            next_port += 2;
-        }
+        let next_port = Self::pick_unused_port(&all, src.adb.port.saturating_add(2));
 
         let now = Utc::now();
         let mut cloned = src.clone();
@@ -307,7 +324,6 @@ impl AslEngine {
         for dir in paths.all_dirs() {
             fs::create_dir_all(dir)?;
         }
-        fs::create_dir_all(&paths.staged_apks_dir)?;
 
         all.push(cloned.clone());
         self.save_instances(&all)?;
@@ -421,6 +437,11 @@ impl AslEngine {
             inst.display.height = profile.default_height;
             inst.display.dpi = profile.default_dpi;
             inst.display.refresh_hz = profile.default_hz;
+            inst.display.orientation = if profile.default_width > profile.default_height {
+                Orientation::Landscape
+            } else {
+                Orientation::Portrait
+            };
         }
         self.append_log(instance_id, &format!("Applied spoof profile '{}'", profile.name))?;
         self.update_instance(inst)
@@ -625,7 +646,7 @@ impl AslEngine {
         let conflicts = detect_overlay_conflicts(&ordered_modules);
         let lowerdirs = compose_lowerdirs(&ordered_modules)?;
 
-        // Merge module system.prop overrides into asl-spoof.prop
+        // Merge module system.prop overrides into asl-spoof.prop and resetprop.sh
         let mut combined_props = profile.render_props(inst.arch);
         let mod_props = merge_system_props(&ordered_modules);
         if !mod_props.is_empty() {
@@ -635,6 +656,10 @@ impl AslEngine {
             }
         }
         fs::write(&paths.spoof_props_path, &combined_props)?;
+        fs::write(&paths.resetprop_script_path, render_resetprop_from_props(&combined_props))?;
+        if !inst.adb.authorized_keys.is_empty() {
+            fs::write(&paths.adb_keys_path, format!("{}\n", inst.adb.authorized_keys.join("\n")))?;
+        }
 
         let mut leak_findings = scan_emulator_leaks(&combined_props)?;
         let mod_leaks = audit_module_props(&ordered_modules)?;
@@ -674,6 +699,11 @@ impl AslEngine {
             cpuinfo_path: Some(prep.paths.cpuinfo_path.to_string_lossy().into_owned()),
             meminfo_path: Some(prep.paths.meminfo_path.to_string_lossy().into_owned()),
             battery_dir: Some(prep.paths.battery_dir.to_string_lossy().into_owned()),
+            init_rc_path: Some(prep.paths.init_rc_path.to_string_lossy().into_owned()),
+            early_bind_script_path: Some(prep.paths.early_bind_script_path.to_string_lossy().into_owned()),
+            resetprop_script_path: Some(prep.paths.resetprop_script_path.to_string_lossy().into_owned()),
+            su_policy_path: Some(prep.paths.su_policy_path.to_string_lossy().into_owned()),
+            shizuku_starter_path: Some(prep.paths.shizuku_starter_path.to_string_lossy().into_owned()),
             modules_lowerdirs_colon: prep.lowerdirs.clone(),
             hostname: inst.id.clone(),
             expected_arch: inst.arch.as_str().to_string(),
@@ -780,7 +810,13 @@ impl AslEngine {
             .file_name()
             .ok_or_else(|| RuntimeError::ApkError("invalid APK filename".into()))?;
         let staged_path = paths.staged_apks_dir.join(file_name);
-        fs::copy(apk_path, &staged_path)?;
+        let same_file = match (fs::canonicalize(apk_path), fs::canonicalize(&staged_path)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => apk_path == staged_path,
+        };
+        if !same_file {
+            fs::copy(apk_path, &staged_path)?;
+        }
 
         if !inst.adb.enabled {
             self.append_log(
@@ -880,6 +916,8 @@ mod tests {
         assert!(prep.leak_findings.is_empty());
         assert!(prep.combined_props.contains("ASUS_AI2501"));
         assert!(prep.combined_props.contains("persist.sys.NV_FPSLIMIT=165"));
+        let resetprop = fs::read_to_string(&prep.paths.resetprop_script_path).unwrap();
+        assert!(resetprop.contains("persist.sys.NV_FPSLIMIT"));
         assert!(prep.paths.cpuinfo_path.exists());
         assert!(prep.paths.meminfo_path.exists());
         assert!(prep.paths.init_rc_path.exists());
@@ -912,5 +950,36 @@ mod tests {
         engine.apply_spoof_to_instance("test-1", &custom.id, false).unwrap();
         let prep = engine.prepare_runtime("test-1").unwrap();
         assert!(prep.leak_findings.is_empty());
+    }
+
+    #[test]
+    fn tablet_landscape_port_wrap_and_restage_apk_preserve_bytes() {
+        let tmp = tempdir().unwrap();
+        let engine = AslEngine::open(tmp.path()).unwrap();
+
+        let mut tab = engine
+            .create_instance("tab-s9", "Tab S9", HostArch::Aarch64, "samsung-tab-s9-ultra")
+            .unwrap();
+        assert_eq!(tab.display.orientation, Orientation::Landscape);
+        assert_eq!(tab.display.effective_dimensions(), (2960, 1848));
+
+        tab.adb.port = 65534;
+        engine.update_instance(tab).unwrap();
+        let clone1 = engine.clone_instance("tab-s9", "tab-c1", "Tab Clone 1").unwrap();
+        assert_ne!(clone1.adb.port, 65534);
+        let clone2 = engine.clone_instance("tab-c1", "tab-c2", "Tab Clone 2").unwrap();
+        assert_ne!(clone2.adb.port, clone1.adb.port);
+        assert_ne!(clone2.adb.port, 65534);
+
+        // Staging an APK and re-staging from the staged path must not truncate to 0 bytes
+        let mut t = engine.get_instance("tab-s9").unwrap();
+        t.adb.enabled = false;
+        engine.update_instance(t).unwrap();
+
+        let src_apk = tmp.path().join("demo.apk");
+        fs::write(&src_apk, b"PK\x03\x04dummy-apk-payload").unwrap();
+        let rep1 = engine.stage_or_install_apk("tab-s9", &src_apk).unwrap();
+        let rep2 = engine.stage_or_install_apk("tab-s9", &rep1.staged_path).unwrap();
+        assert_eq!(fs::read(&rep2.staged_path).unwrap(), b"PK\x03\x04dummy-apk-payload");
     }
 }
