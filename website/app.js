@@ -1,6 +1,7 @@
 const PRESETS = [
   {
     id: "samsung-s24-ultra",
+    theme: "samsung",
     name: "Samsung Galaxy S24 Ultra",
     brand: "samsung",
     model: "SM-S928B",
@@ -19,6 +20,7 @@ const PRESETS = [
   },
   {
     id: "google-pixel-9-pro",
+    theme: "pixel",
     name: "Google Pixel 9 Pro",
     brand: "google",
     model: "Pixel 9 Pro",
@@ -37,6 +39,7 @@ const PRESETS = [
   },
   {
     id: "oneplus-13",
+    theme: "oneplus",
     name: "OnePlus 13",
     brand: "OnePlus",
     model: "CPH2655",
@@ -55,6 +58,7 @@ const PRESETS = [
   },
   {
     id: "asus-rog-phone-9-pro",
+    theme: "rog",
     name: "ASUS ROG Phone 9 Pro",
     brand: "asus",
     model: "ASUS_AI2501",
@@ -73,6 +77,7 @@ const PRESETS = [
   },
   {
     id: "xiaomi-15-pro",
+    theme: "xiaomi",
     name: "Xiaomi 15 Pro",
     brand: "Xiaomi",
     model: "24101PNB7C",
@@ -91,6 +96,7 @@ const PRESETS = [
   },
   {
     id: "sony-xperia-1-vi",
+    theme: "samsung",
     name: "Sony Xperia 1 VI",
     brand: "Sony",
     model: "XQ-EC54",
@@ -109,6 +115,7 @@ const PRESETS = [
   },
   {
     id: "nothing-phone-2",
+    theme: "pixel",
     name: "Nothing Phone (2)",
     brand: "Nothing",
     model: "A065",
@@ -127,6 +134,7 @@ const PRESETS = [
   },
   {
     id: "samsung-tab-s9-ultra",
+    theme: "samsung",
     name: "Galaxy Tab S9 Ultra",
     brand: "samsung",
     model: "SM-X910",
@@ -204,7 +212,44 @@ const MODULES = [
   },
 ];
 
-const LEAK_TOKENS = ["goldfish", "ranchu", "qemu", "vbox", "bluestacks", "bstk", "nox", "ldplayer", "memu", "genymotion", "waydroid", "sdk_gphone", "generic_x86", "test-keys", "ro.debuggable=1", "ro.kernel.qemu=1"];
+const HERO_TERMINAL_SNIPPETS = {
+  doctor: `<span class="cmd">$</span> asl doctor
+ASL Native:     asl-native/0.1.0 (C++20 Zero-Emulation)
+Host Arch:      x86_64 | aarch64 (native guest ABI match)
+Namespaces:     NEWNS | NEWPID | NEWNET | NEWUSER
+Binder IPC:     /dev/binderfs (binder, hwbinder, vndbinder)
+Graphics:       Wayland DMA-BUF + Vulkan (/dev/dri/renderD128)
+Emulator Leaks: <span class="ok">0 findings (goldfish/ranchu/qemu clean)</span>
+
+<span class="cmd">$</span> asl settings root --instance s24-ultra --mode kernel-su-native
+<span class="cmd">$</span> asl settings shizuku --instance s24-ultra --mode root-backed
+<span class="cmd">$</span> asl-ui  <span class="muted"># Launches BlueStacks-inspired desktop studio</span>`,
+  spoof: `<span class="cmd">$</span> asl instance create rog --name "ROG 9 Pro" --preset asus-rog-phone-9-pro
+Created native container 'rog' (x86_64, Wayland DMA-BUF 165Hz)
+
+<span class="cmd">$</span> asl spoof randomize rog --seed 2026
+IMEI 1 (Luhn OK): 355129114820194
+ICCID (Luhn OK):  8901247739104829104
+Wi-Fi MAC:        02:8A:4C:91:F0:3B
+Fingerprint:      asus/WW_AI2501/ASUS_AI2501:15/AQ3A.240812.002:user/release-keys
+
+<span class="cmd">$</span> asl spoof audit rog
+<span class="ok">PASS: 0 emulator leak tokens across props, cpuinfo, meminfo</span>`,
+  launch: `<span class="cmd">$</span> asl module install-builtin play-integrity-fix-asl
+<span class="cmd">$</span> asl module enable rog play-integrity-fix-asl
+<span class="cmd">$</span> asl instance prepare rog
+OverlayFS: /var/lib/asl/modules/play-integrity-fix-asl:/var/lib/asl/rootfs
+Generated: init.asl.rc, su_policy.json, asl-spoof.prop
+
+<span class="cmd">$</span> asl instance start rog
+<span class="ok">[asl_native] unshare + binderfs ready -> native PID 4812</span>`,
+};
+
+const LEAK_TOKENS = [
+  "goldfish", "ranchu", "qemu", "vbox", "bluestacks", "bstk", "nox", "ldplayer",
+  "memu", "genymotion", "waydroid", "sdk_gphone", "generic_x86", "test-keys",
+  "ro.debuggable=1", "ro.kernel.qemu=1",
+];
 
 function containsNoxArtifact(lower) {
   let pos = 0;
@@ -369,6 +414,15 @@ let state = {
   aid: "",
 };
 
+function switchStudioPane(paneId) {
+  document.querySelectorAll(".rail-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.pane === paneId);
+  });
+  document.querySelectorAll(".pane").forEach((p) => {
+    p.classList.toggle("active", p.id === `pane-${paneId}`);
+  });
+}
+
 function loadPreset(idx) {
   state.presetIdx = idx;
   const p = PRESETS[idx];
@@ -462,7 +516,6 @@ function renderAll() {
     }
   }
   const props = propLines.join("\n");
-
   document.getElementById("out-props").textContent = props;
 
   // ADB / Root / Shizuku RC
@@ -535,12 +588,17 @@ function renderAll() {
   ].join("\n");
   document.getElementById("out-init-rc").textContent = rc;
 
-  // Phone mirror
+  // Phone mirror & window header
   const isCustomName = state.brand !== preset.brand || state.model !== preset.model;
   const displayTitle = isCustomName
     ? `${state.brand || "Custom"} ${state.model || "Device"}`.trim()
     : preset.name;
   const shizukuBadge = !shizukuOn ? "" : shizukuMode === "adb_backed" ? "SHZ(ADB) • " : "SHZ • ";
+  document.getElementById("studio-active-preset").textContent = displayTitle;
+  const phoneStage = document.getElementById("studio-phone-stage");
+  if (phoneStage) {
+    phoneStage.dataset.theme = preset.theme || "samsung";
+  }
   document.getElementById("ph-carrier").textContent = `${state.carrier} 5G`;
   document.getElementById("ph-badges").textContent = `${rootOn ? (hideRoot ? "#SU(H) • " : "#SU • ") : ""}${shizukuBadge}86%`;
   document.getElementById("ph-device-name").textContent = displayTitle;
@@ -571,6 +629,7 @@ function renderPresetButtons() {
   grid.innerHTML = "";
   PRESETS.forEach((p, idx) => {
     const btn = document.createElement("button");
+    btn.type = "button";
     btn.className = "preset-btn" + (idx === state.presetIdx ? " active" : "");
     const title = document.createElement("strong");
     title.textContent = p.name;
@@ -599,6 +658,7 @@ function renderModuleList() {
     const chk = document.createElement("input");
     chk.type = "checkbox";
     chk.checked = m.enabled;
+    chk.setAttribute("aria-label", `Toggle ${m.name}`);
     chk.onchange = () => {
       m.enabled = chk.checked;
       renderAll();
@@ -609,16 +669,32 @@ function renderModuleList() {
   });
 }
 
+function copyTextWithFeedback(btn, text) {
+  const finish = () => {
+    const orig = btn.textContent;
+    btn.textContent = "Copied!";
+    btn.classList.add("copied");
+    window.setTimeout(() => {
+      btn.textContent = orig;
+      btn.classList.remove("copied");
+    }, 1500);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(finish).catch(() => finish());
+  } else {
+    finish();
+  }
+}
+
 document.querySelectorAll(".rail-btn").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll(".rail-btn").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".pane").forEach((p) => p.classList.remove("active"));
-    btn.classList.add("active");
-    document.getElementById(`pane-${btn.dataset.pane}`).classList.add("active");
-  });
+  btn.addEventListener("click", () => switchStudioPane(btn.dataset.pane));
 });
 
-document.getElementById("btn-randomize").addEventListener("click", () => {
+document.querySelectorAll("[data-jump-pane]").forEach((btn) => {
+  btn.addEventListener("click", () => switchStudioPane(btn.dataset.jumpPane));
+});
+
+function randomizeCurrentIdentifiers() {
   const p = PRESETS[state.presetIdx];
   state.imei = genImei(p.tac8);
   state.iccid = genIccid(p.iin6);
@@ -626,7 +702,13 @@ document.getElementById("btn-randomize").addEventListener("click", () => {
   state.aid = genHex(16);
   syncInputs();
   renderAll();
-});
+}
+
+document.getElementById("btn-randomize").addEventListener("click", randomizeCurrentIdentifiers);
+const quickRandBtn = document.getElementById("ph-quick-rand");
+if (quickRandBtn) {
+  quickRandBtn.addEventListener("click", randomizeCurrentIdentifiers);
+}
 
 [
   "in-brand", "in-model", "in-device", "in-hardware", "in-soc", "in-gpu",
@@ -634,15 +716,74 @@ document.getElementById("btn-randomize").addEventListener("click", () => {
   "chk-adb", "in-adb-port", "chk-wireless", "chk-root", "sel-root-mode",
   "chk-hide-root", "chk-shizuku", "sel-shizuku-mode", "chk-shizuku-auto",
 ].forEach((id) => {
-  document.getElementById(id).addEventListener("input", () => {
+  const el = document.getElementById(id);
+  el.addEventListener("input", () => {
     readInputs();
     renderAll();
   });
-  document.getElementById(id).addEventListener("change", () => {
+  el.addEventListener("change", () => {
     readInputs();
     renderAll();
   });
 });
+
+// Hero terminal tabs
+document.querySelectorAll(".term-tab").forEach((tab) => {
+  tab.addEventListener("click", () => {
+    document.querySelectorAll(".term-tab").forEach((t) => t.classList.remove("active"));
+    tab.classList.add("active");
+    const key = tab.dataset.term;
+    const target = document.getElementById("hero-term-code");
+    if (target && HERO_TERMINAL_SNIPPETS[key]) {
+      target.innerHTML = HERO_TERMINAL_SNIPPETS[key];
+    }
+  });
+});
+
+// Copy buttons
+document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const el = document.getElementById(btn.dataset.copyTarget);
+    if (el) {
+      copyTextWithFeedback(btn, el.textContent || "");
+    }
+  });
+});
+
+const copyCliBtn = document.getElementById("btn-copy-cli");
+if (copyCliBtn) {
+  copyCliBtn.addEventListener("click", () => {
+    const p = PRESETS[state.presetIdx];
+    const adbPort = Number.parseInt(document.getElementById("in-adb-port").value, 10) || 5555;
+    const rootMode = document.getElementById("sel-root-mode").value.replace(/_/g, "-");
+    const shizukuMode = document.getElementById("sel-shizuku-mode").value.replace(/_/g, "-");
+    const cmd = [
+      `asl instance create my-device --name "${p.name}" --preset ${p.id}`,
+      `asl spoof randomize my-device --seed 2026`,
+      `asl settings adb --instance my-device --enabled ${document.getElementById("chk-adb").checked} --port ${adbPort}`,
+      `asl settings root --instance my-device --enabled ${document.getElementById("chk-root").checked} --mode ${rootMode}`,
+      `asl settings shizuku --instance my-device --enabled ${document.getElementById("chk-shizuku").checked} --mode ${shizukuMode}`,
+      `asl instance prepare my-device`,
+    ].join("\n");
+    copyTextWithFeedback(copyCliBtn, cmd);
+  });
+}
+
+// Mobile nav menu toggle
+const navToggle = document.getElementById("nav-toggle");
+const navMenu = document.getElementById("nav-menu");
+if (navToggle && navMenu) {
+  navToggle.addEventListener("click", () => {
+    const open = navMenu.classList.toggle("open");
+    navToggle.setAttribute("aria-expanded", String(open));
+  });
+  navMenu.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => {
+      navMenu.classList.remove("open");
+      navToggle.setAttribute("aria-expanded", "false");
+    });
+  });
+}
 
 renderPresetButtons();
 renderModuleList();

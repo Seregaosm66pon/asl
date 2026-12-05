@@ -1,4 +1,7 @@
 mod app;
+mod paint;
+
+use std::sync::Arc;
 
 use app::AslDesktopApp;
 use asl_runtime::{default_data_dir, AslEngine};
@@ -12,7 +15,8 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("ASL — Android Subsystem for Linux (0% Emulation)")
             .with_inner_size([1420.0, 880.0])
-            .with_min_inner_size([1100.0, 720.0]),
+            .with_min_inner_size([1100.0, 720.0])
+            .with_icon(Arc::new(paint::generate_app_icon())),
         ..Default::default()
     };
 
