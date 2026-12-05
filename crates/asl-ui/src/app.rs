@@ -706,10 +706,10 @@ impl AslDesktopApp {
         ui.horizontal_top(|ui| {
             // Left: Device Bezel + Android Home / App Canvas
             let avail = ui.available_size();
-            let toolbar_w = 156.0;
-            let telemetry_w = 290.0;
-            let canvas_w = (avail.x - toolbar_w - telemetry_w - 28.0).max(320.0);
-            let canvas_h = (avail.y - 12.0).max(460.0);
+            let toolbar_w = 172.0_f32;
+            let telemetry_w = (avail.x * 0.28).clamp(260.0, 340.0);
+            let canvas_w = (avail.x - toolbar_w - telemetry_w - 24.0).max(280.0);
+            let canvas_h = (avail.y - 8.0).max(420.0);
 
             ui.allocate_ui_with_layout(
                 Vec2::new(canvas_w, canvas_h),
@@ -838,124 +838,147 @@ impl AslDesktopApp {
             ui.add_space(8.0);
 
             // Middle: BlueStacks-style Right Quick-Action Floating Sidebar
-            egui::Frame::none()
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .rounding(12.0)
-                .inner_margin(Margin::same(8.0))
-                .show(ui, |ui| {
-                    ui.set_width(toolbar_w - 16.0);
-                    ui.label(RichText::new("Quick Toolbar").strong().size(12.0).color(ACCENT_CYAN));
-                    ui.separator();
-                    let btn_w = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(toolbar_w, canvas_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    egui::Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(12.0)
+                        .inner_margin(Margin::same(8.0))
+                        .show(ui, |ui| {
+                            ui.set_width((toolbar_w - 16.0).max(120.0));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Quick Toolbar").strong().size(12.0).color(ACCENT_CYAN));
+                                ui.separator();
+                                egui::ScrollArea::vertical()
+                                    .id_salt("quick_toolbar_scroll")
+                                    .show(ui, |ui| {
+                                        let btn_w = ui.available_width();
 
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("🏠 Home")).clicked() {
-                        self.phone_app = PhoneScreenApp::Home;
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("🔄 Rotate Screen")).clicked() {
-                        self.toggle_orientation();
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("🔊 Volume +")).clicked() {
-                        self.volume_level = (self.volume_level + 10).min(100);
-                        self.set_ok(format!("Media Volume: {}%", self.volume_level));
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("🔉 Volume -")).clicked() {
-                        self.volume_level = self.volume_level.saturating_sub(10);
-                        self.set_ok(format!("Media Volume: {}%", self.volume_level));
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("📳 Shake Device")).clicked() {
-                        self.step_sensors_now(true);
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("📍 GPS Location")).clicked() {
-                        self.show_gps_popup = !self.show_gps_popup;
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("📦 Install APK")).clicked() {
-                        self.phone_app = PhoneScreenApp::ApkInstaller;
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("🔌 ADB Connect")).clicked() {
-                        match self.engine.adb_connect_instance(&inst.id) {
-                            Ok(res) => self.set_ok(format!("ADB: {}", res.stdout.trim())),
-                            Err(e) => self.set_err(format!("ADB Connect: {e}")),
-                        }
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("🛡 Device Audit")).clicked() {
-                        self.phone_app = PhoneScreenApp::DeviceInfoHw;
-                    }
-                    if ui.add_sized([btn_w, 28.0], egui::Button::new("📋 Export Props")).clicked() {
-                        if let Some(p) = &profile {
-                            ui.ctx().copy_text(p.render_props(inst.arch));
-                        }
-                        self.tab = NavTab::Spoofer;
-                        self.set_ok("Copied asl-spoof.prop to clipboard and opened Spoofer.");
-                    }
-                });
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("🏠 Home")).clicked() {
+                                            self.phone_app = PhoneScreenApp::Home;
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("🔄 Rotate Screen")).clicked() {
+                                            self.toggle_orientation();
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("🔊 Volume +")).clicked() {
+                                            self.volume_level = (self.volume_level + 10).min(100);
+                                            self.set_ok(format!("Media Volume: {}%", self.volume_level));
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("🔉 Volume -")).clicked() {
+                                            self.volume_level = self.volume_level.saturating_sub(10);
+                                            self.set_ok(format!("Media Volume: {}%", self.volume_level));
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("📳 Shake Device")).clicked() {
+                                            self.step_sensors_now(true);
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("📍 GPS Location")).clicked() {
+                                            self.show_gps_popup = !self.show_gps_popup;
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("📦 Install APK")).clicked() {
+                                            self.phone_app = PhoneScreenApp::ApkInstaller;
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("🔌 ADB Connect")).clicked() {
+                                            match self.engine.adb_connect_instance(&inst.id) {
+                                                Ok(res) => self.set_ok(format!("ADB: {}", res.stdout.trim())),
+                                                Err(e) => self.set_err(format!("ADB Connect: {e}")),
+                                            }
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("🛡 Device Audit")).clicked() {
+                                            self.phone_app = PhoneScreenApp::DeviceInfoHw;
+                                        }
+                                        if ui.add_sized([btn_w, 28.0], egui::Button::new("📋 Export Props")).clicked() {
+                                            if let Some(p) = &profile {
+                                                ui.ctx().copy_text(p.render_props(inst.arch));
+                                            }
+                                            self.tab = NavTab::Spoofer;
+                                            self.set_ok("Copied asl-spoof.prop to clipboard and opened Spoofer.");
+                                        }
+                                    });
+                            });
+                        });
+                },
+            );
 
             ui.add_space(8.0);
 
             // Right: Live Hardware / Spoof / GPS Inspector Panel
-            egui::Frame::none()
-                .fill(BG_CARD)
-                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                .rounding(12.0)
-                .inner_margin(Margin::same(10.0))
-                .show(ui, |ui| {
-                    ui.set_width(telemetry_w - 16.0);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.label(RichText::new("Live Container Telemetry").strong().color(ACCENT_CYAN));
-                        ui.separator();
+            ui.allocate_ui_with_layout(
+                Vec2::new(telemetry_w, canvas_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    egui::Frame::none()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .rounding(12.0)
+                        .inner_margin(Margin::same(10.0))
+                        .show(ui, |ui| {
+                            ui.set_width((telemetry_w - 20.0).max(200.0));
+                            ui.set_max_height((canvas_h - 20.0).max(360.0));
+                            ui.vertical(|ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("live_telemetry_scroll")
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("Live Container Telemetry").strong().color(ACCENT_CYAN));
+                                        ui.separator();
 
-                        if let Some(p) = &profile {
-                            kv_row(ui, "Spoofed Model", &format!("{} {}", p.build.brand, p.build.model));
-                            kv_row(ui, "SoC", &p.build.soc_model);
-                            kv_row(ui, "GPU", &p.gpu.gl_renderer);
-                            kv_row(ui, "Android", &format!("{} (SDK {})", p.build.android_release, p.build.sdk_int));
-                            kv_row(ui, "Display", &format!("{}x{} @ {}Hz", inst.display.width, inst.display.height, inst.display.refresh_hz));
-                            kv_row(ui, "IMEI 1", &p.radio.imei1);
-                            kv_row(ui, "Wi-Fi MAC", &p.radio.wifi_mac);
-                            kv_row(ui, "Leaks", if active_leaks.is_empty() { "0 (Clean)" } else { "FOUND!" });
-                        }
+                                        if let Some(p) = &profile {
+                                            kv_row(ui, "Spoofed Model", &format!("{} {}", p.build.brand, p.build.model));
+                                            kv_row(ui, "SoC", &p.build.soc_model);
+                                            kv_row(ui, "GPU", &p.gpu.gl_renderer);
+                                            kv_row(ui, "Android", &format!("{} (SDK {})", p.build.android_release, p.build.sdk_int));
+                                            kv_row(ui, "Display", &format!("{}x{} @ {}Hz", inst.display.width, inst.display.height, inst.display.refresh_hz));
+                                            kv_row(ui, "IMEI 1", &p.radio.imei1);
+                                            kv_row(ui, "Wi-Fi MAC", &p.radio.wifi_mac);
+                                            kv_row(ui, "Leaks", if active_leaks.is_empty() { "0 (Clean)" } else { "FOUND!" });
+                                        }
 
-                        ui.add_space(10.0);
-                        ui.label(RichText::new("Sensor & GPS Telemetry").strong().color(ACCENT_CYAN));
-                        ui.separator();
-                        kv_row(ui, "Accel Z", &format!("{:.3} m/s²", self.sensor_sample.accel_z));
-                        kv_row(ui, "Gyro X/Y/Z", &format!("{:.2} / {:.2} / {:.2}", self.sensor_sample.gyro_x, self.sensor_sample.gyro_y, self.sensor_sample.gyro_z));
-                        kv_row(ui, "Pressure", &format!("{:.2} hPa", self.sensor_sample.pressure_hpa));
-                        kv_row(ui, "Light", &format!("{:.1} lux", self.sensor_sample.light_lux));
-                        kv_row(ui, "GPS Lat", &format!("{:.5}", self.sensor_sample.latitude_deg));
-                        kv_row(ui, "GPS Lon", &format!("{:.5}", self.sensor_sample.longitude_deg));
+                                        ui.add_space(10.0);
+                                        ui.label(RichText::new("Sensor & GPS Telemetry").strong().color(ACCENT_CYAN));
+                                        ui.separator();
+                                        kv_row(ui, "Accel Z", &format!("{:.3} m/s²", self.sensor_sample.accel_z));
+                                        kv_row(ui, "Gyro X/Y/Z", &format!("{:.2} / {:.2} / {:.2}", self.sensor_sample.gyro_x, self.sensor_sample.gyro_y, self.sensor_sample.gyro_z));
+                                        kv_row(ui, "Pressure", &format!("{:.2} hPa", self.sensor_sample.pressure_hpa));
+                                        kv_row(ui, "Light", &format!("{:.1} lux", self.sensor_sample.light_lux));
+                                        kv_row(ui, "GPS Lat", &format!("{:.5}", self.sensor_sample.latitude_deg));
+                                        kv_row(ui, "GPS Lon", &format!("{:.5}", self.sensor_sample.longitude_deg));
 
-                        if ui.button("Step Sensors (+500ms)").clicked() {
-                            self.step_sensors_now(false);
-                        }
+                                        if ui.button("Step Sensors (+500ms)").clicked() {
+                                            self.step_sensors_now(false);
+                                        }
 
-                        if self.show_gps_popup {
-                            ui.add_space(10.0);
-                            ui.label(RichText::new("Quick GPS Teleport").strong().color(STATUS_GREEN));
-                            for (city, lat, lon) in [
-                                ("Tokyo", 35.6762, 139.6503),
-                                ("London", 51.5074, -0.1278),
-                                ("New York", 40.7128, -74.0060),
-                                ("San Francisco", 37.7749, -122.4194),
-                            ] {
-                                if ui.button(format!("📍 {city}")).clicked() {
-                                    self.teleport_gps(lat, lon);
-                                }
-                            }
-                        }
+                                        if self.show_gps_popup {
+                                            ui.add_space(10.0);
+                                            ui.label(RichText::new("Quick GPS Teleport").strong().color(STATUS_GREEN));
+                                            for (city, lat, lon) in [
+                                                ("Tokyo", 35.6762, 139.6503),
+                                                ("London", 51.5074, -0.1278),
+                                                ("New York", 40.7128, -74.0060),
+                                                ("San Francisco", 37.7749, -122.4194),
+                                            ] {
+                                                if ui.button(format!("📍 {city}")).clicked() {
+                                                    self.teleport_gps(lat, lon);
+                                                }
+                                            }
+                                        }
 
-                        ui.add_space(10.0);
-                        ui.label(RichText::new("Active Modules").strong().color(ACCENT_CYAN));
-                        ui.separator();
-                        if inst.enabled_module_ids.is_empty() {
-                            ui.label(RichText::new("No active modules").color(TEXT_MUTED).size(11.5));
-                        } else {
-                            for m in &inst.enabled_module_ids {
-                                ui.label(RichText::new(format!("✓ {m}")).size(11.5).color(STATUS_GREEN));
-                            }
-                        }
-                    });
-                });
+                                        ui.add_space(10.0);
+                                        ui.label(RichText::new("Active Modules").strong().color(ACCENT_CYAN));
+                                        ui.separator();
+                                        if inst.enabled_module_ids.is_empty() {
+                                            ui.label(RichText::new("No active modules").color(TEXT_MUTED).size(11.5));
+                                        } else {
+                                            for m in &inst.enabled_module_ids {
+                                                ui.label(RichText::new(format!("✓ {m}")).size(11.5).color(STATUS_GREEN));
+                                            }
+                                        }
+                                    });
+                            });
+                        });
+                },
+            );
         });
     }
 
@@ -2087,7 +2110,7 @@ fn kv_row(ui: &mut egui::Ui, k: &str, v: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("{k}:")).size(11.5).color(TEXT_MUTED));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(v).size(11.5).color(TEXT_PRIMARY));
+            ui.add(egui::Label::new(RichText::new(v).size(11.5).color(TEXT_PRIMARY)).truncate());
         });
     });
 }
