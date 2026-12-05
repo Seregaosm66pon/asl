@@ -14,17 +14,17 @@ use asl_runtime::{AslEngine, PreparedRuntime};
 use asl_spoof::{BatteryStatus, DeviceCategory, SpoofProfile};
 use eframe::egui::{self, Align, Color32, FontId, Layout, Margin, RichText, Rounding, Stroke, Vec2};
 
-const BG_OBSIDIAN: Color32 = Color32::from_rgb(11, 15, 23);
-const BG_RAIL: Color32 = Color32::from_rgb(16, 22, 34);
-const BG_CARD: Color32 = Color32::from_rgb(21, 29, 44);
-const BG_CARD_ALT: Color32 = Color32::from_rgb(27, 37, 56);
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(38, 52, 76);
-const ACCENT_BLUE: Color32 = Color32::from_rgb(47, 129, 247);
-const ACCENT_CYAN: Color32 = Color32::from_rgb(0, 212, 255);
-const STATUS_GREEN: Color32 = Color32::from_rgb(46, 160, 67);
+const BG_OBSIDIAN: Color32 = Color32::from_rgb(8, 11, 18);
+const BG_RAIL: Color32 = Color32::from_rgb(13, 18, 29);
+const BG_CARD: Color32 = Color32::from_rgb(18, 25, 39);
+const BG_CARD_ALT: Color32 = Color32::from_rgb(24, 34, 52);
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(36, 50, 75);
+const ACCENT_BLUE: Color32 = Color32::from_rgb(59, 130, 246);
+const ACCENT_CYAN: Color32 = Color32::from_rgb(6, 214, 255);
+const STATUS_GREEN: Color32 = Color32::from_rgb(16, 185, 129);
 const STATUS_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
 const STATUS_RED: Color32 = Color32::from_rgb(239, 68, 68);
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(238, 243, 250);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 252);
 const TEXT_MUTED: Color32 = Color32::from_rgb(142, 160, 186);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,8 +63,23 @@ pub fn configure_theme(ctx: &egui::Context) {
     visuals.widgets.active.bg_fill = ACCENT_BLUE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
     visuals.selection.bg_fill = ACCENT_BLUE.linear_multiply(0.45);
-    visuals.window_rounding = Rounding::same(10.0);
+    visuals.window_rounding = Rounding::same(12.0);
+    visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
+    visuals.widgets.inactive.rounding = Rounding::same(8.0);
+    visuals.widgets.hovered.rounding = Rounding::same(8.0);
+    visuals.widgets.active.rounding = Rounding::same(8.0);
     ctx.set_visuals(visuals);
+
+    ctx.style_mut(|style| {
+        style.spacing.item_spacing = Vec2::new(8.0, 7.0);
+        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+        style.spacing.scroll = egui::style::ScrollStyle {
+            floating: true,
+            bar_width: 6.0,
+            handle_min_length: 24.0,
+            ..Default::default()
+        };
+    });
 }
 
 pub struct AslDesktopApp {
@@ -595,7 +610,7 @@ impl AslDesktopApp {
                         .fill(fill)
                         .stroke(stroke)
                         .rounding(8.0)
-                        .inner_margin(Margin::symmetric(10.0, 8.0))
+                        .inner_margin(Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.vertical(|ui| {
@@ -608,6 +623,14 @@ impl AslDesktopApp {
                                 ui.label(RichText::new(subtitle).size(10.5).color(TEXT_MUTED));
                             });
                         });
+                    if active {
+                        let rect = resp.response.rect;
+                        let bar_rect = egui::Rect::from_min_max(
+                            egui::pos2(rect.left() + 1.0, rect.top() + 7.0),
+                            egui::pos2(rect.left() + 4.0, rect.bottom() - 7.0),
+                        );
+                        ui.painter().rect_filled(bar_rect, 2.0, ACCENT_CYAN);
+                    }
                     if resp.response.interact(egui::Sense::click()).clicked() {
                         self.tab = tab;
                     }
@@ -705,11 +728,26 @@ impl AslDesktopApp {
                     egui::Frame::none()
                         .fill(Color32::from_rgb(7, 10, 16))
                         .stroke(Stroke::new(2.5_f32, Color32::from_rgb(56, 74, 105)))
-                        .rounding(22.0)
-                        .inner_margin(Margin::same(12.0))
+                        .rounding(26.0)
+                        .inner_margin(Margin::same(14.0))
                         .show(ui, |ui| {
                             ui.set_min_size(Vec2::new(frame_w.max(250.0), frame_h.max(400.0)));
                             ui.set_max_size(Vec2::new(frame_w.max(250.0), frame_h.max(400.0)));
+
+                            // Top camera punch-hole + speaker pill
+                            let top_rect = ui.available_rect_before_wrap();
+                            let cx = top_rect.center().x;
+                            let cy = top_rect.top() - 4.0;
+                            ui.painter().rect_filled(
+                                egui::Rect::from_center_size(egui::pos2(cx, cy), Vec2::new(44.0, 5.0)),
+                                2.5,
+                                Color32::from_rgb(36, 48, 70),
+                            );
+                            ui.painter().circle_filled(
+                                egui::pos2(cx + 30.0, cy),
+                                3.0,
+                                Color32::from_rgb(20, 32, 54),
+                            );
 
                             // Android Status Bar
                             ui.horizontal(|ui| {

@@ -39,6 +39,20 @@ cargo run -p asl-cli -- doctor
 cargo run -p asl-ui
 ```
 
+### Linux Binaries (`asl` & `asl-ui`)
+Pre-built Linux x86_64 ELF binaries (`asl` and `asl-ui`) are built automatically on every CI run and attached as the `asl-linux-x86_64` artifact in **GitHub Actions**.
+
+To build release binaries locally on Linux:
+```bash
+# Ubuntu / Debian build & runtime dependencies
+sudo apt-get update
+sudo apt-get install -y cmake g++ pkg-config libwayland-dev libxkbcommon-dev \
+  libgl1-mesa-dev libegl1-mesa-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev
+
+cargo build --release -p asl-ui -p asl-cli
+# Binaries: target/release/asl and target/release/asl-ui
+```
+
 ---
 
 ## License
