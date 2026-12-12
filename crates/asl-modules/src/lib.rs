@@ -239,6 +239,54 @@ pub fn parse_system_prop(text: &str) -> BTreeMap<String, String> {
     props
 }
 
+fn atomic_write_string(path: &Path, content: &str) -> Result<(), ModuleError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    fs::write(&tmp_path, content)?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp_path, path).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp_path);
+            })?;
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+
+fn swap_staged_dir(staging_dir: &Path, install_dir: &Path, module_id: &str) -> Result<(), ModuleError> {
+    let backup_dir = install_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".backup-{module_id}-{}", std::process::id()));
+    if backup_dir.exists() {
+        fs::remove_dir_all(&backup_dir)?;
+    }
+    let had_existing = install_dir.exists();
+    if had_existing {
+        fs::rename(install_dir, &backup_dir)?;
+    }
+    if let Err(err) = fs::rename(staging_dir, install_dir) {
+        if had_existing && backup_dir.exists() {
+            let _ = fs::rename(&backup_dir, install_dir);
+        }
+        return Err(err.into());
+    }
+    if had_existing && backup_dir.exists() {
+        let _ = fs::remove_dir_all(&backup_dir);
+    }
+    Ok(())
+}
+
 fn sanitize_zip_rel_path(raw: &str) -> Result<PathBuf, ModuleError> {
     let normalized = raw.replace('\\', "/");
     if normalized.starts_with('/') || normalized.contains(':') {
@@ -395,7 +443,7 @@ impl ModuleStore {
         let json = serde_json::to_string_pretty(&RegistryFile {
             modules: modules.to_vec(),
         })?;
-        fs::write(&self.registry_path, json)?;
+        atomic_write_string(&self.registry_path, &json)?;
         Ok(())
     }
 
@@ -500,6 +548,7 @@ impl ModuleStore {
     pub fn import_zip(&self, zip_path: &Path) -> Result<InstalledModule, ModuleError> {
         const MAX_ENTRIES: usize = 8192;
         const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+        const MAX_MODULE_PROP_BYTES: u64 = 1024 * 1024;
 
         let file = fs::File::open(zip_path)?;
         let mut archive = ZipArchive::new(file)?;
@@ -513,7 +562,7 @@ impl ModuleStore {
         let mut prop_text = String::new();
 
         for idx in 0..archive.len() {
-            let mut entry = archive.by_index(idx)?;
+            let entry = archive.by_index(idx)?;
             if entry.is_symlink() {
                 return Err(ModuleError::UnsafePath(format!("symlink not permitted: {}", entry.name())));
             }
@@ -524,7 +573,13 @@ impl ModuleStore {
             {
                 let depth = safe_rel.components().count();
                 if depth <= 2 {
-                    entry.read_to_string(&mut prop_text)?;
+                    let mut limited = entry.take(MAX_MODULE_PROP_BYTES + 1);
+                    limited.read_to_string(&mut prop_text)?;
+                    if prop_text.len() as u64 > MAX_MODULE_PROP_BYTES {
+                        return Err(ModuleError::InvalidArchive(
+                            "module.prop exceeds 1 MiB maximum size".into(),
+                        ));
+                    }
                     prop_entry_rel = Some(safe_rel);
                 }
             }
@@ -550,7 +605,8 @@ impl ModuleStore {
         fs::create_dir_all(&staging_dir)?;
 
         let extract_result: Result<(), ModuleError> = (|| {
-            let mut total_bytes = 0u64;
+            let mut declared_total_bytes = 0u64;
+            let mut actual_total_bytes = 0u64;
             for idx in 0..archive.len() {
                 let entry = archive.by_index(idx)?;
                 if entry.is_symlink() {
@@ -572,8 +628,8 @@ impl ModuleStore {
                 if entry.is_dir() {
                     fs::create_dir_all(&target)?;
                 } else {
-                    total_bytes = total_bytes.saturating_add(entry.size());
-                    if total_bytes > MAX_TOTAL_BYTES {
+                    declared_total_bytes = declared_total_bytes.saturating_add(entry.size());
+                    if declared_total_bytes > MAX_TOTAL_BYTES {
                         return Err(ModuleError::InvalidArchive(
                             "module archive exceeds 256 MiB uncompressed limit".into(),
                         ));
@@ -581,11 +637,13 @@ impl ModuleStore {
                     if let Some(parent) = target.parent() {
                         fs::create_dir_all(parent)?;
                     }
+                    let remaining = MAX_TOTAL_BYTES.saturating_sub(actual_total_bytes);
                     let mut out_file = fs::File::create(&target)?;
-                    let copied = io::copy(&mut entry.take(MAX_TOTAL_BYTES + 1), &mut out_file)?;
-                    if copied > MAX_TOTAL_BYTES {
+                    let copied = io::copy(&mut entry.take(remaining + 1), &mut out_file)?;
+                    actual_total_bytes = actual_total_bytes.saturating_add(copied);
+                    if actual_total_bytes > MAX_TOTAL_BYTES {
                         return Err(ModuleError::InvalidArchive(
-                            "module archive entry exceeds 256 MiB limit".into(),
+                            "module archive exceeds 256 MiB uncompressed limit".into(),
                         ));
                     }
                 }
@@ -598,10 +656,10 @@ impl ModuleStore {
             return Err(err);
         }
 
-        if install_dir.exists() {
-            fs::remove_dir_all(&install_dir)?;
+        if let Err(err) = swap_staged_dir(&staging_dir, &install_dir, &meta.id) {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
         }
-        fs::rename(&staging_dir, &install_dir)?;
 
         let (overlay_paths, system_props) = scan_installed_dir(&install_dir, &mut meta)?;
         let installed = InstalledModule {
@@ -639,10 +697,10 @@ impl ModuleStore {
                 let _ = fs::remove_dir_all(&staging_dir);
                 return Err(err);
             }
-            if install_dir.exists() {
-                fs::remove_dir_all(&install_dir)?;
+            if let Err(err) = swap_staged_dir(&staging_dir, &install_dir, &meta.id) {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
             }
-            fs::rename(&staging_dir, &install_dir)?;
         }
 
         let (overlay_paths, system_props) = scan_installed_dir(&install_dir, &mut meta)?;
@@ -879,5 +937,15 @@ mod tests {
         assert!(store.import_zip(&bad_overwrite).is_err());
         let preserved = store.list().unwrap().into_iter().find(|m| m.meta.id == "bom_mod").unwrap();
         assert!(preserved.install_dir.join("product/etc/sysconfig/custom.xml").is_file());
+
+        // Oversized module.prop (>1 MiB) must be rejected cleanly without OOM
+        let huge_prop_zip = tmp.path().join("huge_prop.zip");
+        let huge_desc = "A".repeat(1_200_000);
+        let huge_prop = format!("id=huge_mod\nname=Huge\ndescription={huge_desc}\n");
+        create_test_zip(&huge_prop_zip, &[("module.prop", &huge_prop)]);
+        assert!(matches!(
+            store.import_zip(&huge_prop_zip),
+            Err(ModuleError::InvalidArchive(_))
+        ));
     }
 }

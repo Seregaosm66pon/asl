@@ -216,8 +216,14 @@ int32_t asl_synthesize_cpuinfo(
     }
 
     std::ostringstream oss;
-    const std::string_view arch_sv(arch);
-    const bool is_x86 = (arch_sv.find("x86") != std::string_view::npos);
+    std::string arch_lower;
+    arch_lower.reserve(std::strlen(arch));
+    for (const char* p = arch; *p != '\0'; ++p) {
+        arch_lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(*p))));
+    }
+    const bool is_x86 = (arch_lower.find("x86") != std::string::npos) ||
+                        (arch_lower == "amd64") ||
+                        (arch_lower == "x64");
 
     if (is_x86) {
         for (uint32_t i = 0; i < cores; ++i) {

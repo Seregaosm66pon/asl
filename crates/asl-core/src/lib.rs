@@ -339,11 +339,26 @@ impl InstanceConfig {
 
     pub fn validate(&self) -> Result<(), CoreError> {
         validate_instance_id(&self.id)?;
-        if self.name.trim().is_empty() {
+        if self.name.trim().is_empty() || self.name.contains(['\n', '\r']) {
             return Err(CoreError::InvalidIdentifier(
                 self.name.clone(),
-                "instance name must not be empty",
+                "instance name must be non-empty single-line text",
             ));
+        }
+        validate_instance_id(&self.spoof_profile_id)?;
+        if self.android_version.trim().is_empty() || self.android_version.contains(['\n', '\r']) {
+            return Err(CoreError::InvalidIdentifier(
+                self.android_version.clone(),
+                "android_version must be non-empty single-line text",
+            ));
+        }
+        for key in &self.adb.authorized_keys {
+            if key.trim().is_empty() || key.contains(['\n', '\r']) {
+                return Err(CoreError::InvalidIdentifier(
+                    "authorized_keys".into(),
+                    "ADB public keys must be non-empty single-line text",
+                ));
+            }
         }
         validate_resources(self.cpu_cores, self.memory_mb)?;
         self.display.validate()?;
@@ -547,6 +562,13 @@ mod tests {
         assert!(inst.validate().is_err());
         inst.adb.port = 5555;
         inst.memory_mb = 256;
+        assert!(inst.validate().is_err());
+
+        inst.memory_mb = 4096;
+        inst.name = "Bad\nName".into();
+        assert!(inst.validate().is_err());
+        inst.name = "Galaxy S24 Ultra".into();
+        inst.spoof_profile_id = "../bad".into();
         assert!(inst.validate().is_err());
     }
 }

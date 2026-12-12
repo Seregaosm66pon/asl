@@ -1,6 +1,9 @@
-# ASL — Android Subsystem for Linux
+# ASL — Android Subsystem for Linux (`v0.2.4-alpha`)
 
 **ASL (Android Subsystem for Linux)** is a zero-emulation, full Rust + C++20 native Android runtime and control suite with a BlueStacks-inspired desktop studio (`asl-ui`), complete hardware & build spoofing (`asl-spoof`), Magisk/KernelSU/Zygisk overlay module management (`asl-modules`), and built-in ADB, Root (`su` / KernelSU / Magisk), and Shizuku controls (`asl-adb-shizuku`).
+
+- Website & Interactive Studio: **https://asl-coral.vercel.app**
+- Releases: **https://github.com/Seregaosm66pon/asl/releases**
 
 > **0% Emulation Guarantee**: On Linux hosts, ASL runs architecture-matched Android userland directly on the host Linux kernel using PID/Mount/Net/IPC/UTS/User namespaces, `binderfs`, `memfd_create`, `cgroup v2`, OverlayFS, and Wayland DMA-BUF / Vulkan passthrough — never QEMU or CPU instruction translation.
 

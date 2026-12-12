@@ -1,6 +1,11 @@
 use std::fs;
+use std::io::Read;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 
 use asl_core::{
     validate_package_name, validate_port, AdbSettings, CoreError, RootMode, RootSettings,
@@ -175,12 +180,14 @@ pub fn generate_control_scripts(
     if adb.enabled {
         rc.push_str(&format!("    setprop service.adb.tcp.port {}\n", adb.port));
         rc.push_str(&format!("    setprop persist.adb.tcp.port {}\n", adb.port));
-        if adb.wireless_debugging {
-            rc.push_str("    setprop persist.adb.tls_server.enable 1\n");
-        }
+        rc.push_str(&format!(
+            "    setprop persist.adb.tls_server.enable {}\n",
+            if adb.wireless_debugging { "1" } else { "0" }
+        ));
         rc.push_str("    start adbd\n");
     } else {
         rc.push_str("    setprop service.adb.tcp.port -1\n");
+        rc.push_str("    setprop persist.adb.tls_server.enable 0\n");
         rc.push_str("    stop adbd\n");
     }
 
@@ -327,15 +334,96 @@ pub fn build_shizuku_adb_start_args(port: u16) -> Result<Vec<String>, ControlErr
     ])
 }
 
+struct TimedCommandOutput {
+    status: Option<ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
+}
+
+fn configure_hidden_window(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<TimedCommandOutput, std::io::Error> {
+    configure_hidden_window(cmd);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let out_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut status: Option<ExitStatus> = None;
+    let mut timed_out = false;
+    loop {
+        match child.try_wait()? {
+            Some(st) => {
+                status = Some(st);
+                break;
+            }
+            None => {
+                if Instant::now() >= deadline {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+
+    let stdout = out_handle.join().unwrap_or_default();
+    let stderr = err_handle.join().unwrap_or_default();
+    Ok(TimedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        timed_out,
+    })
+}
+
 pub fn probe_host_adb() -> AdbProbeResult {
-    let ver = Command::new("adb").arg("version").output();
-    match ver {
-        Ok(out) if out.status.success() => {
+    let mut ver_cmd = Command::new("adb");
+    ver_cmd.arg("version");
+    match run_command_with_timeout(&mut ver_cmd, Duration::from_secs(2)) {
+        Ok(out) if !out.timed_out && out.status.is_some_and(|s| s.success()) => {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let version_line = stdout.lines().next().unwrap_or("adb available").trim().to_string();
-            let devices_output = Command::new("adb")
-                .args(["devices", "-l"])
-                .output()
+            let mut dev_cmd = Command::new("adb");
+            dev_cmd.args(["devices", "-l"]);
+            let devices_output = run_command_with_timeout(&mut dev_cmd, Duration::from_secs(2))
+                .ok()
+                .filter(|d| !d.timed_out)
                 .map(|d| String::from_utf8_lossy(&d.stdout).trim().to_string())
                 .unwrap_or_default();
             AdbProbeResult {
@@ -353,7 +441,9 @@ pub fn probe_host_adb() -> AdbProbeResult {
 }
 
 pub fn run_adb_args(args: &[String]) -> Result<AdbCommandResult, ControlError> {
-    let output = Command::new("adb").args(args).output().map_err(|e| {
+    let mut cmd = Command::new("adb");
+    cmd.args(args);
+    let output = run_command_with_timeout(&mut cmd, Duration::from_secs(5)).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ControlError::AdbBinaryMissing
         } else {
@@ -363,10 +453,16 @@ pub fn run_adb_args(args: &[String]) -> Result<AdbCommandResult, ControlError> {
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let success = output.status.success();
+    if output.timed_out {
+        return Err(ControlError::AdbCommandFailed {
+            code: None,
+            stderr: "adb command timed out after 5s".into(),
+        });
+    }
+    let success = output.status.is_some_and(|s| s.success());
     if !success {
         return Err(ControlError::AdbCommandFailed {
-            code: output.status.code(),
+            code: output.status.and_then(|s| s.code()),
             stderr: if stderr.trim().is_empty() { stdout } else { stderr },
         });
     }
@@ -436,5 +532,21 @@ mod tests {
 
         let args = build_adb_install_args(5555, Path::new("app.apk")).unwrap();
         assert_eq!(args, vec!["-s", "127.0.0.1:5555", "install", "-r", "app.apk"]);
+
+        let adb_no_tls = AdbSettings {
+            enabled: true,
+            wireless_debugging: false,
+            ..Default::default()
+        };
+        let scripts_no_tls = generate_control_scripts(
+            &adb_no_tls,
+            &RootSettings::default(),
+            &ShizukuSettings::default(),
+            &[],
+        )
+        .unwrap();
+        assert!(scripts_no_tls
+            .init_asl_rc
+            .contains("setprop persist.adb.tls_server.enable 0"));
     }
 }

@@ -214,16 +214,16 @@ const MODULES = [
 
 const HERO_TERMINAL_SNIPPETS = {
   doctor: `<span class="cmd">$</span> asl doctor
-ASL Native:     asl-native/0.1.0 (C++20 Zero-Emulation)
+ASL Native:     asl-native/0.2.4-alpha (C++20 Zero-Emulation)
 Host Arch:      x86_64 | aarch64 (native guest ABI match)
 Namespaces:     NEWNS | NEWPID | NEWNET | NEWUSER
-Binder IPC:     /dev/binderfs (binder, hwbinder, vndbinder)
+Binder IPC:     /dev/binderfs (binder, hwbinder, vndbinder RW)
 Graphics:       Wayland DMA-BUF + Vulkan (/dev/dri/renderD128)
 Emulator Leaks: <span class="ok">0 findings (goldfish/ranchu/qemu clean)</span>
 
 <span class="cmd">$</span> asl settings root --instance s24-ultra --mode kernel-su-native
 <span class="cmd">$</span> asl settings shizuku --instance s24-ultra --mode root-backed
-<span class="cmd">$</span> asl-ui  <span class="muted"># Launches BlueStacks-inspired desktop studio</span>`,
+<span class="cmd">$</span> asl-ui  <span class="muted"># Launches ASL desktop control studio</span>`,
   spoof: `<span class="cmd">$</span> asl instance create rog --name "ROG 9 Pro" --preset asus-rog-phone-9-pro
 Created native container 'rog' (x86_64, Wayland DMA-BUF 165Hz)
 
@@ -669,6 +669,20 @@ function renderModuleList() {
   });
 }
 
+function fallbackCopyText(text) {
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch (_) {}
+  document.body.removeChild(ta);
+}
+
 function copyTextWithFeedback(btn, text) {
   const finish = () => {
     const orig = btn.textContent;
@@ -680,8 +694,12 @@ function copyTextWithFeedback(btn, text) {
     }, 1500);
   };
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(finish).catch(() => finish());
+    navigator.clipboard.writeText(text).then(finish).catch(() => {
+      fallbackCopyText(text);
+      finish();
+    });
   } else {
+    fallbackCopyText(text);
     finish();
   }
 }

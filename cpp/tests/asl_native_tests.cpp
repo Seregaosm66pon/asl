@@ -101,6 +101,12 @@ static void test_cpuinfo_meminfo_and_sensors() {
     ASL_CHECK(cpu_str.find("Snapdragon 8 Gen 3") != std::string::npos);
     asl_free_string(cpu);
 
+    char* x64_cpu = nullptr;
+    ASL_CHECK(asl_synthesize_cpuinfo("Intel Core Ultra 9", "pc", "AMD64", 4, "0x00", "0x000", &x64_cpu) == ASL_OK);
+    ASL_CHECK(x64_cpu != nullptr);
+    ASL_CHECK(std::string(x64_cpu).find("GenuineIntel") != std::string::npos);
+    asl_free_string(x64_cpu);
+
     char* bad_cpu = nullptr;
     ASL_CHECK(asl_synthesize_cpuinfo("Bad\nInject", "qcom", "aarch64", 4, "0x41", "0xd81", &bad_cpu) == ASL_ERR_INVALID_ARG);
     ASL_CHECK(bad_cpu == nullptr);
@@ -173,6 +179,18 @@ static void test_probe_and_container_guard() {
 #else
     ASL_CHECK(rc == ASL_ERR_UNSUPPORTED_HOST_OS);
 #endif
+
+    // Reject comma in overlay paths and whitespace in hostname
+    AslContainerLaunchSpec bad_comma = spec;
+    bad_comma.userdata_dir = "/tmp/bad,dir";
+    ASL_CHECK(asl_launch_native_container(&bad_comma, &res) == ASL_ERR_INVALID_ARG);
+
+    AslContainerLaunchSpec bad_host = spec;
+    bad_host.hostname = "bad host";
+    ASL_CHECK(asl_launch_native_container(&bad_host, &res) == ASL_ERR_INVALID_ARG);
+
+    ASL_CHECK(asl_stop_native_container(0) == ASL_ERR_INVALID_ARG);
+    ASL_CHECK(asl_stop_native_container(-5) == ASL_ERR_INVALID_ARG);
 }
 
 int main() {

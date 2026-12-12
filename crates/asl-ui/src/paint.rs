@@ -116,9 +116,10 @@ pub fn rounded_rect_gradient(
 
     let mut mesh = Mesh::default();
     let mid = rect.center();
+    let denom_h = rect.height().max(1.0);
     mesh.colored_vertex(mid, lerp_color(top, bottom, 0.5));
     for p in &pts {
-        let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let ty = ((p.y - rect.top()) / denom_h).clamp(0.0, 1.0);
         mesh.colored_vertex(*p, lerp_color(top, bottom, ty));
     }
     let count = pts.len() as u32;
@@ -140,6 +141,17 @@ pub fn rounded_rect_diagonal_gradient(
         return;
     }
     let r = rounding.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+    if r <= 0.5 {
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(rect.left_top(), tl);
+        mesh.colored_vertex(rect.right_top(), lerp_color(tl, br, 0.5));
+        mesh.colored_vertex(rect.right_bottom(), br);
+        mesh.colored_vertex(rect.left_bottom(), lerp_color(tl, br, 0.5));
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(Shape::mesh(mesh));
+        return;
+    }
     let segs = 6usize;
     let corners = [
         (Pos2::new(rect.right() - r, rect.top() + r), -FRAC_PI_2, 0.0),
@@ -156,10 +168,12 @@ pub fn rounded_rect_diagonal_gradient(
         }
     }
     let mut mesh = Mesh::default();
+    let denom_w = rect.width().max(1.0);
+    let denom_h = rect.height().max(1.0);
     mesh.colored_vertex(rect.center(), lerp_color(tl, br, 0.5));
     for p in &pts {
-        let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let tx = ((p.x - rect.left()) / denom_w).clamp(0.0, 1.0);
+        let ty = ((p.y - rect.top()) / denom_h).clamp(0.0, 1.0);
         mesh.colored_vertex(*p, lerp_color(tl, br, 0.5 * (tx + ty)));
     }
     let count = pts.len() as u32;
@@ -177,6 +191,9 @@ pub fn paint_radial_glow(
     color: Color32,
     steps: usize,
 ) {
+    if !radius.is_finite() || radius <= 0.5 {
+        return;
+    }
     let steps = steps.max(3);
     for i in (0..steps).rev() {
         let frac = (i + 1) as f32 / steps as f32;
@@ -204,7 +221,9 @@ pub fn paint_pill_badge(ui: &mut egui::Ui, text: &str, accent: Color32, with_dot
                     let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
                     ui.painter().circle_filled(dot_rect.center(), 3.0, accent);
                 }
-                ui.label(RichText::new(text).size(10.5).strong().color(txt_col));
+                ui.add(
+                    egui::Label::new(RichText::new(text).size(10.5).strong().color(txt_col)).truncate(),
+                );
             });
         });
 }
@@ -482,16 +501,19 @@ pub fn paint_app_squircle(painter: &Painter, rect: Rect, kind: AppIconKind) {
             }
         }
         AppIconKind::Shizuku => {
-            // Crisp lightning bolt
-            let bolt = vec![
-                Pos2::new(c.x + r * 0.15, c.y - r * 0.95),
-                Pos2::new(c.x - r * 0.55, c.y + r * 0.08),
-                Pos2::new(c.x + r * 0.02, c.y + r * 0.08),
-                Pos2::new(c.x - r * 0.18, c.y + r * 0.95),
-                Pos2::new(c.x + r * 0.58, c.y - r * 0.08),
-                Pos2::new(c.x - r * 0.02, c.y - r * 0.08),
+            // Crisp two-triangle lightning bolt (avoids concave convex_polygon fan artifact)
+            let top_tri = vec![
+                Pos2::new(c.x + r * 0.16, c.y - r * 0.95),
+                Pos2::new(c.x - r * 0.56, c.y + r * 0.08),
+                Pos2::new(c.x + r * 0.12, c.y + r * 0.08),
             ];
-            painter.add(Shape::convex_polygon(bolt, white, Stroke::NONE));
+            let bot_tri = vec![
+                Pos2::new(c.x - r * 0.12, c.y - r * 0.08),
+                Pos2::new(c.x + r * 0.56, c.y - r * 0.08),
+                Pos2::new(c.x - r * 0.16, c.y + r * 0.95),
+            ];
+            painter.add(Shape::convex_polygon(top_tri, white, Stroke::NONE));
+            painter.add(Shape::convex_polygon(bot_tri, white, Stroke::NONE));
         }
         AppIconKind::Terminal => {
             // >_ prompt

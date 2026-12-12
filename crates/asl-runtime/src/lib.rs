@@ -51,6 +51,8 @@ pub enum RuntimeError {
     CannotDeletePreset(String),
     #[error("emulator signature leaks detected ({} findings)", .0.len())]
     LeakDetected(Vec<LeakFinding>),
+    #[error("instance '{0}' is already running (pid {1})")]
+    AlreadyRunning(String, i32),
     #[error("APK error: {0}")]
     ApkError(String),
 }
@@ -202,8 +204,36 @@ impl AslEngine {
         let json = serde_json::to_string_pretty(&InstancesDoc {
             instances: instances.to_vec(),
         })?;
-        fs::write(&self.instances_path, json)?;
+        atomic_write_string(&self.instances_path, &json)?;
         Ok(())
+    }
+
+    pub fn reconcile_stale_instances(&self) -> Result<usize, RuntimeError> {
+        let mut all = self.list_instances()?;
+        let mut cleared = 0usize;
+        let mut cleared_ids = Vec::new();
+        for inst in &mut all {
+            if matches!(
+                inst.state,
+                InstanceState::Running | InstanceState::Starting | InstanceState::Stopping
+            ) {
+                let alive = inst.pid.is_some_and(is_native_pid_alive);
+                if !alive {
+                    inst.state = InstanceState::Stopped;
+                    inst.pid = None;
+                    inst.updated_at = Utc::now();
+                    cleared += 1;
+                    cleared_ids.push(inst.id.clone());
+                }
+            }
+        }
+        if cleared > 0 {
+            self.save_instances(&all)?;
+            for id in cleared_ids {
+                let _ = self.append_log(&id, "Cleared stale runtime state after previous exit");
+            }
+        }
+        Ok(cleared)
     }
 
     pub fn get_instance(&self, id: &str) -> Result<InstanceConfig, RuntimeError> {
@@ -335,7 +365,7 @@ impl AslEngine {
 
     pub fn delete_instance(&self, id: &str) -> Result<(), RuntimeError> {
         let inst = self.get_instance(id)?;
-        if inst.state == InstanceState::Running {
+        if inst.state == InstanceState::Running || inst.pid.is_some() {
             let _ = self.stop_instance(id);
         }
         let mut all = self.list_instances()?;
@@ -366,7 +396,7 @@ impl AslEngine {
         let json = serde_json::to_string_pretty(&CustomSpoofDoc {
             profiles: profiles.to_vec(),
         })?;
-        fs::write(&self.custom_spoofs_path, json)?;
+        atomic_write_string(&self.custom_spoofs_path, &json)?;
         Ok(())
     }
 
@@ -794,7 +824,13 @@ impl AslEngine {
     }
 
     pub fn start_instance(&self, instance_id: &str) -> Result<ContainerLaunchResult, RuntimeError> {
+        let _ = self.reconcile_stale_instances();
         let mut inst = self.get_instance(instance_id)?;
+        if inst.state == InstanceState::Running {
+            if let Some(pid) = inst.pid.filter(|&p| is_native_pid_alive(p)) {
+                return Err(RuntimeError::AlreadyRunning(inst.id, pid));
+            }
+        }
         let prep = self.prepare_runtime(instance_id)?;
         if !prep.leak_findings.is_empty() {
             return Err(RuntimeError::LeakDetected(prep.leak_findings));
@@ -858,6 +894,9 @@ impl AslEngine {
                 "APK file does not exist: {}",
                 apk_path.display()
             )));
+        }
+        if fs::metadata(apk_path)?.len() == 0 {
+            return Err(RuntimeError::ApkError("APK file is empty (0 bytes)".into()));
         }
         let ext_ok = apk_path
             .extension()
@@ -940,6 +979,57 @@ impl AslEngine {
             return Ok(String::new());
         }
         Ok(fs::read_to_string(&paths.container_log_path)?)
+    }
+}
+
+fn atomic_write_string(path: &Path, content: &str) -> Result<(), RuntimeError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file");
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    fs::write(&tmp_path, content)?;
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp_path, path).inspect_err(|_| {
+                let _ = fs::remove_file(&tmp_path);
+            })?;
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
+    }
+    Ok(())
+}
+
+fn is_native_pid_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat_path = format!("/proc/{pid}/stat");
+        match fs::read_to_string(stat_path) {
+            Ok(content) => {
+                if let Some(pos) = content.rfind(')') {
+                    let rest = content[pos + 1..].trim_start();
+                    if let Some(ch) = rest.chars().next() {
+                        return ch != 'Z' && ch != 'X';
+                    }
+                }
+                true
+            }
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -1149,5 +1239,24 @@ mod tests {
         assert_eq!(reverted_main.spoof_profile_id, "samsung-s24-ultra");
         assert_eq!(reverted_clone.spoof_profile_id, "samsung-s24-ultra");
         assert!(engine.prepare_runtime("tab-custom-clone-2").is_ok());
+
+        // Stale Running state with nonexistent PID is reconciled safely back to Stopped
+        let mut stale = engine.get_instance("tab-s9").unwrap();
+        stale.state = InstanceState::Running;
+        stale.pid = Some(999_999);
+        engine.update_instance(stale).unwrap();
+        let cleared = engine.reconcile_stale_instances().unwrap();
+        assert_eq!(cleared, 1);
+        let recovered = engine.get_instance("tab-s9").unwrap();
+        assert_eq!(recovered.state, InstanceState::Stopped);
+        assert_eq!(recovered.pid, None);
+
+        // Empty 0-byte APK must be rejected cleanly
+        let empty_apk = tmp.path().join("empty.apk");
+        fs::write(&empty_apk, b"").unwrap();
+        assert!(matches!(
+            engine.stage_or_install_apk("tab-s9", &empty_apk),
+            Err(RuntimeError::ApkError(_))
+        ));
     }
 }

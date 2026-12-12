@@ -16,6 +16,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
@@ -82,6 +83,30 @@ bool valid_instance_id(std::string_view id) {
     return true;
 }
 
+bool valid_hostname(std::string_view host) {
+    if (host.empty() || host.size() > 64) {
+        return false;
+    }
+    for (unsigned char c : host) {
+        if (c <= 0x20 || c == 0x7f) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool valid_mount_path_arg(const char* p, bool allow_empty) {
+    if (p == nullptr || p[0] == '\0') {
+        return allow_empty;
+    }
+    for (const char* q = p; *q != '\0'; ++q) {
+        if (*q == ',' || *q == '\n' || *q == '\r') {
+            return false;
+        }
+    }
+    return true;
+}
+
 std::string canonical_arch(std::string_view raw) {
     if (raw == "amd64" || raw == "x86_64") return "x86_64";
     if (raw == "arm64" || raw == "aarch64") return "aarch64";
@@ -131,6 +156,16 @@ bool touch_file(const std::string& path, mode_t mode = 0644) {
     return true;
 }
 
+bool bind_mount_file_rw(const char* src, const std::string& dst) {
+    if (src == nullptr || src[0] == '\0' || !path_exists(src)) {
+        return false;
+    }
+    if (!touch_file(dst, 0666)) {
+        return false;
+    }
+    return ::mount(src, dst.c_str(), nullptr, MS_BIND, nullptr) == 0;
+}
+
 bool bind_mount_file_ro(const char* src, const std::string& dst) {
     if (src == nullptr || src[0] == '\0' || !path_exists(src)) {
         return false;
@@ -138,7 +173,37 @@ bool bind_mount_file_ro(const char* src, const std::string& dst) {
     if (!touch_file(dst)) {
         return false;
     }
-    return ::mount(src, dst.c_str(), nullptr, MS_BIND | MS_RDONLY, nullptr) == 0;
+    if (::mount(src, dst.c_str(), nullptr, MS_BIND, nullptr) != 0) {
+        return false;
+    }
+    (void)::mount(nullptr, dst.c_str(), nullptr, MS_BIND | MS_REMOUNT | MS_RDONLY, nullptr);
+    return true;
+}
+
+bool process_alive_non_zombie(pid_t pid) {
+    if (::kill(pid, 0) != 0) {
+        return errno != ESRCH;
+    }
+    std::string stat_path = "/proc/" + std::to_string(pid) + "/stat";
+    int fd = ::open(stat_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return false;
+    }
+    char buf[512] = {};
+    ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
+    if (n <= 0) {
+        return true;
+    }
+    std::string_view sv(buf, static_cast<size_t>(n));
+    size_t rparen = sv.rfind(')');
+    if (rparen != std::string_view::npos && rparen + 2 < sv.size()) {
+        char state = sv[rparen + 2];
+        if (state == 'Z' || state == 'X') {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool write_sysfs_file(const std::string& path, const std::string& value) {
@@ -171,7 +236,7 @@ int pivot_root_syscall(const char* new_root, const char* put_old) {
 extern "C" {
 
 const char* asl_native_version(void) {
-    return "asl-native/0.1.0 (C++20 Zero-Emulation Runtime)";
+    return "asl-native/0.2.4-alpha (C++20 Zero-Emulation Runtime)";
 }
 
 int32_t asl_is_linux_native_supported(void) {
@@ -304,6 +369,18 @@ int32_t asl_launch_native_container(
         out_result->status_code = ASL_ERR_INVALID_ARG;
         copy_cstr(out_result->message, sizeof(out_result->message),
                   "Invalid instance_id: must match ^[a-zA-Z0-9_-]{1,48}$");
+        return ASL_ERR_INVALID_ARG;
+    }
+
+    if (!valid_hostname(spec->hostname) ||
+        !valid_mount_path_arg(spec->rootfs_dir, false) ||
+        !valid_mount_path_arg(spec->userdata_dir, false) ||
+        !valid_mount_path_arg(spec->overlay_merged_dir, false) ||
+        !valid_mount_path_arg(spec->overlay_work_dir, false) ||
+        !valid_mount_path_arg(spec->modules_lowerdirs_colon, true)) {
+        out_result->status_code = ASL_ERR_INVALID_ARG;
+        copy_cstr(out_result->message, sizeof(out_result->message),
+                  "Invalid hostname or container directory path (empty or contains ',', '\\n', '\\r')");
         return ASL_ERR_INVALID_ARG;
     }
 
@@ -444,6 +521,9 @@ int32_t asl_launch_native_container(
         ::sigprocmask(SIG_SETMASK, &old_mask, nullptr);
         ::close(err_pipe[0]);
         ::close(err_pipe[1]);
+        if (cgroup_ready) {
+            ::rmdir(cg_dir.c_str());
+        }
         out_result->status_code = ASL_ERR_IO;
         copy_cstr(out_result->message, sizeof(out_result->message),
                   std::string("fork() failed: ") + std::strerror(saved_errno));
@@ -454,6 +534,10 @@ int32_t asl_launch_native_container(
         ::close(err_pipe[0]);
         g_asl_inner_pid = -1;
         g_asl_stop_requested = 0;
+
+        if (cgroup_ready) {
+            write_sysfs_file(cg_dir + "/cgroup.procs", std::to_string(::getpid()) + "\n");
+        }
 
         struct sigaction sa {};
         sa.sa_handler = asl_forward_stop_signal;
@@ -475,11 +559,18 @@ int32_t asl_launch_native_container(
         }
 
         if (spec->rootless_user_ns != 0) {
-            write_sysfs_file("/proc/self/setgroups", "deny\n");
-            write_sysfs_file("/proc/self/uid_map", "0 " + std::to_string(orig_uid) + " 1\n");
-            write_sysfs_file("/proc/self/gid_map", "0 " + std::to_string(orig_gid) + " 1\n");
+            (void)write_sysfs_file("/proc/self/setgroups", "deny\n");
+            bool uid_ok = write_sysfs_file("/proc/self/uid_map", "0 " + std::to_string(orig_uid) + " 1\n");
+            bool gid_ok = write_sysfs_file("/proc/self/gid_map", "0 " + std::to_string(orig_gid) + " 1\n");
+            if (!uid_ok || !gid_ok) {
+                write_pipe_err(err_pipe[1], ASL_ERR_PERMISSION_DENIED,
+                               "Failed to write user namespace uid_map/gid_map");
+                ::close(err_pipe[1]);
+                ::_exit(120);
+            }
         }
 
+        pid_t monitor_pid = ::getpid();
         pid_t inner = ::fork();
         if (inner < 0) {
             write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("inner fork() failed: ") + std::strerror(errno));
@@ -506,6 +597,12 @@ int32_t asl_launch_native_container(
             ::_exit(WIFEXITED(st) ? WEXITSTATUS(st) : 122);
         }
 
+        // Inner PID 1: ensure kernel terminates PID 1 if monitor dies unexpectedly
+        ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+        if (::getppid() != monitor_pid) {
+            ::_exit(125);
+        }
+
         // Inner PID 1: restore default signal handlers and unblock signals
         struct sigaction dfl {};
         dfl.sa_handler = SIG_DFL;
@@ -525,9 +622,21 @@ int32_t asl_launch_native_container(
                                ",upperdir=" + spec->userdata_dir +
                                ",workdir=" + spec->overlay_work_dir;
         if (::mount("overlay", spec->overlay_merged_dir, "overlay", 0, ovl_opts.c_str()) != 0) {
-            write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("overlay mount failed: ") + std::strerror(errno));
-            ::close(err_pipe[1]);
-            ::_exit(123);
+            int saved = errno;
+            bool mounted = false;
+            if (spec->rootless_user_ns != 0 && (saved == EPERM || saved == EINVAL)) {
+                std::string userxattr_opts = ovl_opts + ",userxattr";
+                if (::mount("overlay", spec->overlay_merged_dir, "overlay", 0, userxattr_opts.c_str()) == 0) {
+                    mounted = true;
+                } else {
+                    saved = errno;
+                }
+            }
+            if (!mounted) {
+                write_pipe_err(err_pipe[1], ASL_ERR_IO, std::string("overlay mount failed: ") + std::strerror(saved));
+                ::close(err_pipe[1]);
+                ::_exit(123);
+            }
         }
 
         const std::string merged(spec->overlay_merged_dir);
@@ -536,9 +645,9 @@ int32_t asl_launch_native_container(
             const std::string b_src = "/dev/binderfs/asl-" + id + "-binder";
             const std::string hb_src = "/dev/binderfs/asl-" + id + "-hwbinder";
             const std::string vb_src = "/dev/binderfs/asl-" + id + "-vndbinder";
-            bind_mount_file_ro(b_src.c_str(), merged + "/dev/binder");
-            bind_mount_file_ro(hb_src.c_str(), merged + "/dev/hwbinder");
-            bind_mount_file_ro(vb_src.c_str(), merged + "/dev/vndbinder");
+            bind_mount_file_rw(b_src.c_str(), merged + "/dev/binder");
+            bind_mount_file_rw(hb_src.c_str(), merged + "/dev/hwbinder");
+            bind_mount_file_rw(vb_src.c_str(), merged + "/dev/vndbinder");
         }
 
         if (spec->cpuinfo_path != nullptr && path_exists(spec->cpuinfo_path)) {
@@ -600,13 +709,12 @@ int32_t asl_launch_native_container(
     if (got >= sizeof(int32_t) && child_err.status_code != ASL_OK) {
         int st = 0;
         ::waitpid(pid, &st, 0);
+        if (cgroup_ready) {
+            ::rmdir(cg_dir.c_str());
+        }
         out_result->status_code = child_err.status_code;
         copy_cstr(out_result->message, sizeof(out_result->message), child_err.message);
         return child_err.status_code;
-    }
-
-    if (cgroup_ready) {
-        write_sysfs_file(cg_dir + "/cgroup.procs", std::to_string(pid) + "\n");
     }
 
     out_result->status_code = ASL_OK;
@@ -636,14 +744,24 @@ int32_t asl_stop_native_container(int32_t child_pid) {
     int status = 0;
     for (int i = 0; i < 40; ++i) {
         pid_t w = ::waitpid(pid, &status, WNOHANG);
-        if (w == pid || (w < 0 && errno == ECHILD)) {
+        if (w == pid) {
             return ASL_OK;
+        }
+        if (w < 0 && errno == ECHILD) {
+            if (!process_alive_non_zombie(pid)) {
+                return ASL_OK;
+            }
         }
         struct timespec ts {0, 50 * 1000 * 1000};
         ::nanosleep(&ts, nullptr);
     }
     ::kill(pid, SIGKILL);
-    ::waitpid(pid, &status, 0);
+    if (::waitpid(pid, &status, 0) < 0 && errno == ECHILD) {
+        for (int i = 0; i < 20 && process_alive_non_zombie(pid); ++i) {
+            struct timespec ts {0, 25 * 1000 * 1000};
+            ::nanosleep(&ts, nullptr);
+        }
+    }
     return ASL_OK;
 #endif
 }

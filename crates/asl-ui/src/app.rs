@@ -1,8 +1,9 @@
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use asl_adb_shizuku::{
-    authorize_shizuku_package, deny_root_package, grant_root_package, revoke_root_package,
-    revoke_shizuku_package, undeny_root_package, AdbProbeResult,
+    authorize_shizuku_package, deny_root_package, grant_root_package, probe_host_adb,
+    revoke_root_package, revoke_shizuku_package, undeny_root_package, AdbProbeResult,
 };
 use asl_core::{
     GraphicsBackend, HostArch, InstanceConfig, InstanceState, Orientation, RootMode, ShizukuMode,
@@ -94,6 +95,39 @@ pub(crate) struct PlayerLayoutRects {
     pub bezel: Rect,
 }
 
+enum BgEvent {
+    AdbProbe(AdbProbeResult),
+    Status {
+        ok: bool,
+        msg: String,
+        refresh: bool,
+    },
+}
+
+fn allocate_unique_custom_profile_id(
+    instances: &[InstanceConfig],
+    inst_id: &str,
+) -> String {
+    let base_id = format!("custom-{inst_id}");
+    if !instances
+        .iter()
+        .any(|other| other.id != inst_id && other.spoof_profile_id == base_id)
+    {
+        return base_id;
+    }
+    let mut idx = 2usize;
+    loop {
+        let cand = format!("{base_id}-{idx}");
+        if !instances
+            .iter()
+            .any(|other| other.id != inst_id && other.spoof_profile_id == cand)
+        {
+            return cand;
+        }
+        idx += 1;
+    }
+}
+
 pub struct AslDesktopApp {
     engine: AslEngine,
     pub tab: NavTab,
@@ -139,6 +173,9 @@ pub struct AslDesktopApp {
     pub sensor_sample: SensorSample,
     pub show_gps_popup: bool,
     terminal_view_idx: usize,
+    bg_tx: Sender<BgEvent>,
+    bg_rx: Receiver<BgEvent>,
+    bg_busy: Option<String>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) last_player_rects: Option<PlayerLayoutRects>,
 }
@@ -163,8 +200,13 @@ impl AslDesktopApp {
             dri_render_node: String::new(),
             summary: "Host probe unavailable".into(),
         });
-        let adb_probe = engine.probe_adb();
+        let adb_probe = AdbProbeResult {
+            binary_found: false,
+            version_line: "Checking host adb...".into(),
+            devices_output: String::new(),
+        };
         let default_arch = HostArch::from_str_loose(&host_probe.host_arch).unwrap_or(HostArch::X86_64);
+        let (bg_tx, bg_rx) = mpsc::channel();
 
         let mut app = Self {
             engine,
@@ -207,14 +249,96 @@ impl AslDesktopApp {
             sensor_sample: SensorSample::default(),
             show_gps_popup: false,
             terminal_view_idx: 0,
+            bg_tx,
+            bg_rx,
+            bg_busy: None,
             last_player_rects: None,
         };
         app.refresh_all();
+        app.spawn_adb_probe(None);
         app
     }
 
+    pub fn set_startup_warning(&mut self, msg: String) {
+        self.set_err(msg);
+    }
+
+    fn poll_bg_events(&mut self) {
+        while let Ok(ev) = self.bg_rx.try_recv() {
+            match ev {
+                BgEvent::AdbProbe(probe) => {
+                    self.adb_probe = probe;
+                }
+                BgEvent::Status { ok, msg, refresh } => {
+                    self.bg_busy = None;
+                    if refresh {
+                        self.refresh_all();
+                    }
+                    if ok {
+                        self.set_ok(msg);
+                    } else {
+                        self.set_err(msg);
+                    }
+                }
+            }
+        }
+    }
+
+    fn spawn_adb_probe(&self, ctx: Option<egui::Context>) {
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let probe = probe_host_adb();
+            let _ = tx.send(BgEvent::AdbProbe(probe));
+            if let Some(c) = ctx {
+                c.request_repaint();
+            }
+        });
+    }
+
+    fn spawn_bg_task(
+        &mut self,
+        ctx: egui::Context,
+        busy_label: &str,
+        work: impl FnOnce(AslEngine) -> Result<(String, bool), String> + Send + 'static,
+    ) {
+        if self.bg_busy.is_some() {
+            self.set_err("Another host ADB task is still running; please wait.");
+            return;
+        }
+        self.bg_busy = Some(busy_label.to_string());
+        self.set_ok(busy_label);
+        let data_root = self.engine.data_root().to_path_buf();
+        let tx = self.bg_tx.clone();
+        std::thread::spawn(move || {
+            let res = match AslEngine::open(&data_root) {
+                Ok(eng) => work(eng),
+                Err(e) => Err(e.to_string()),
+            };
+            let ev = match res {
+                Ok((msg, refresh)) => BgEvent::Status {
+                    ok: true,
+                    msg,
+                    refresh,
+                },
+                Err(msg) => BgEvent::Status {
+                    ok: false,
+                    msg,
+                    refresh: true,
+                },
+            };
+            let _ = tx.send(ev);
+            ctx.request_repaint();
+        });
+    }
+
     pub fn refresh_all(&mut self) {
-        self.instances = self.engine.list_instances().unwrap_or_default();
+        match self.engine.list_instances() {
+            Ok(list) => self.instances = list,
+            Err(e) => {
+                self.instances.clear();
+                self.set_err(format!("Failed to load instances.json: {e}"));
+            }
+        }
         if self.selected_instance_id.is_empty()
             || !self.instances.iter().any(|i| i.id == self.selected_instance_id)
         {
@@ -224,7 +348,13 @@ impl AslDesktopApp {
                 .map(|i| i.id.clone())
                 .unwrap_or_default();
         }
-        self.profiles = self.engine.list_spoof_profiles().unwrap_or_default();
+        match self.engine.list_spoof_profiles() {
+            Ok(profs) => self.profiles = profs,
+            Err(e) => {
+                self.profiles = asl_spoof::builtin_presets();
+                self.set_err(format!("Failed to load custom spoof profiles: {e}"));
+            }
+        }
         if !self.profiles.iter().any(|p| p.id == self.new_inst_preset) {
             self.new_inst_preset = self
                 .profiles
@@ -232,7 +362,13 @@ impl AslDesktopApp {
                 .map(|p| p.id.clone())
                 .unwrap_or_else(|| "samsung-s24-ultra".into());
         }
-        self.modules = self.engine.list_modules().unwrap_or_default();
+        match self.engine.list_modules() {
+            Ok(mods) => self.modules = mods,
+            Err(e) => {
+                self.modules.clear();
+                self.set_err(format!("Failed to load module registry: {e}"));
+            }
+        }
         self.catalog = self.engine.catalog_modules();
         self.sync_selected_instance_views();
     }
@@ -309,27 +445,7 @@ impl AslDesktopApp {
                 .iter()
                 .any(|other| other.id != inst.id && other.spoof_profile_id == draft.id);
             if draft.is_preset || shared_with_other {
-                let base_id = format!("custom-{}", inst.id);
-                let unique_id = if self
-                    .instances
-                    .iter()
-                    .any(|other| other.id != inst.id && other.spoof_profile_id == base_id)
-                {
-                    let mut idx = 2usize;
-                    loop {
-                        let cand = format!("{base_id}-{idx}");
-                        if !self
-                            .instances
-                            .iter()
-                            .any(|other| other.id != inst.id && other.spoof_profile_id == cand)
-                        {
-                            break cand;
-                        }
-                        idx += 1;
-                    }
-                } else {
-                    base_id
-                };
+                let unique_id = allocate_unique_custom_profile_id(&self.instances, &inst.id);
                 draft = draft.to_custom(unique_id, format!("{} ({})", draft.name, inst.name));
             }
             if let Err(e) = draft.randomize_identifiers(self.tick_ms) {
@@ -588,7 +704,8 @@ impl AslDesktopApp {
                             .clicked()
                         {
                             self.host_probe = self.engine.probe_host().unwrap_or(self.host_probe.clone());
-                            self.adb_probe = self.engine.probe_adb();
+                            let _ = self.engine.reconcile_stale_instances();
+                            self.spawn_adb_probe(Some(ctx.clone()));
                             self.refresh_all();
                             self.set_ok("Refreshed host probe & instance state.");
                         }
@@ -743,14 +860,20 @@ impl AslDesktopApp {
 
                     // Title & subtitle positioned deterministically inside item_rect
                     let text_left = icon_box.right() + 10.0;
-                    ui.painter().text(
+                    let text_clip = ui.painter().with_clip_rect(
+                        Rect::from_min_max(
+                            Pos2::new(text_left, item_rect.top()),
+                            Pos2::new(item_rect.right() - 6.0, item_rect.bottom()),
+                        ),
+                    );
+                    text_clip.text(
                         Pos2::new(text_left, item_rect.top() + 16.0),
                         egui::Align2::LEFT_CENTER,
                         title,
                         FontId::proportional(12.5),
                         if active { Color32::WHITE } else { TEXT_PRIMARY },
                     );
-                    ui.painter().text(
+                    text_clip.text(
                         Pos2::new(text_left, item_rect.top() + 33.5),
                         egui::Align2::LEFT_CENTER,
                         subtitle,
@@ -856,11 +979,12 @@ impl AslDesktopApp {
 
         let full_rect = ui.available_rect_before_wrap();
         let avail = full_rect.size();
-        let gap = 12.0_f32;
-        let toolbar_w = if avail.x >= 1120.0 { 132.0_f32 } else { 118.0_f32 };
-        let telemetry_w = (avail.x * 0.28).clamp(264.0, 356.0);
-        let stage_w = (avail.x - toolbar_w - telemetry_w - gap * 2.0).max(280.0);
-        let stage_h = avail.y.max(430.0);
+        let gap = if avail.x >= 960.0 { 12.0_f32 } else { 8.0_f32 };
+        let toolbar_w = if avail.x >= 1120.0 { 132.0_f32 } else { 112.0_f32 };
+        let max_tel = (avail.x - toolbar_w - gap * 2.0 - 220.0).max(180.0);
+        let telemetry_w = (avail.x * 0.28).clamp(180.0_f32.min(max_tel), max_tel.min(356.0));
+        let stage_w = (avail.x - toolbar_w - telemetry_w - gap * 2.0).max(200.0);
+        let stage_h = avail.y.max(360.0);
 
         let stage_rect = Rect::from_min_size(full_rect.min, Vec2::new(stage_w, stage_h));
         let toolbar_rect = Rect::from_min_size(
@@ -913,36 +1037,39 @@ impl AslDesktopApp {
                     .map(|p| p.name.as_str())
                     .unwrap_or(inst.name.as_str());
                 let (w_px, h_px) = inst.display.effective_dimensions();
-                paint_pill_badge(
-                    ui,
-                    &format!(
+                let header_pill = if stage_rect.width() >= 440.0 {
+                    format!(
                         "{device_title}  •  {w_px}×{h_px} @ {}Hz  •  {}",
                         inst.display.refresh_hz,
                         inst.graphics.display_name()
-                    ),
-                    ACCENT_CYAN,
-                    true,
-                );
-                ui.add_space(8.0);
+                    )
+                } else {
+                    format!("{device_title} • {w_px}×{h_px} @ {}Hz", inst.display.refresh_hz)
+                };
+                ui.allocate_ui(Vec2::new((stage_rect.width() - 20.0).max(140.0), 24.0), |ui| {
+                    paint_pill_badge(ui, &header_pill, ACCENT_CYAN, true);
+                });
+                ui.add_space(6.0);
 
                 let aspect = (w_px as f32) / (h_px as f32).max(1.0);
-                let max_h = (ui.available_height() - 16.0).max(210.0);
-                let max_w = (stage_rect.width() - 32.0).max(245.0);
+                let bezel_pad = 26.0_f32;
+                let max_h = (ui.available_height() - 10.0 - bezel_pad).max(160.0);
+                let max_w = (stage_rect.width() - 20.0 - bezel_pad).max(160.0);
                 let (mut frame_w, mut frame_h) = if max_w / max_h > aspect {
                     (max_h * aspect, max_h)
                 } else {
                     (max_w, max_w / aspect)
                 };
                 if aspect < 1.0 {
-                    frame_w = frame_w.clamp(256.0_f32, max_w);
-                    frame_h = frame_h.clamp(380.0_f32.min(max_h), max_h);
+                    frame_w = frame_w.clamp(220.0_f32.min(max_w), max_w);
+                    frame_h = frame_h.clamp(320.0_f32.min(max_h), max_h);
                 } else {
-                    frame_w = frame_w.clamp(320.0_f32.min(max_w), max_w);
-                    frame_h = frame_h.clamp(215.0_f32, max_h);
+                    frame_w = frame_w.clamp(280.0_f32.min(max_w), max_w);
+                    frame_h = frame_h.clamp(190.0_f32.min(max_h), max_h);
                 }
 
                 // Center phone vertically inside remaining stage space
-                let v_pad = ((ui.available_height() - frame_h - 10.0) * 0.45).max(0.0);
+                let v_pad = ((ui.available_height() - (frame_h + bezel_pad) - 8.0) * 0.45).max(0.0);
                 if v_pad > 2.0 {
                     ui.add_space(v_pad);
                 }
@@ -1262,7 +1389,13 @@ impl AslDesktopApp {
                                         icon,
                                         if active { ACCENT_CYAN } else { TEXT_SECONDARY },
                                     );
-                                    ui.painter().text(
+                                    let label_clip = ui.painter().with_clip_rect(
+                                        Rect::from_min_max(
+                                            Pos2::new(r.left() + 30.0, r.top()),
+                                            Pos2::new(r.right() - 4.0, r.bottom()),
+                                        ),
+                                    );
+                                    label_clip.text(
                                         Pos2::new(r.left() + 32.0, r.center().y),
                                         egui::Align2::LEFT_CENTER,
                                         label,
@@ -1285,10 +1418,17 @@ impl AslDesktopApp {
                                             4 => self.step_sensors_now(true),
                                             5 => self.show_gps_popup = !self.show_gps_popup,
                                             6 => self.phone_app = PhoneScreenApp::ApkInstaller,
-                                            7 => match self.engine.adb_connect_instance(&inst.id) {
-                                                Ok(res) => self.set_ok(format!("ADB: {}", res.stdout.trim())),
-                                                Err(e) => self.set_err(format!("ADB Connect: {e}")),
-                                            },
+                                            7 => {
+                                                let inst_id = inst.id.clone();
+                                                self.spawn_bg_task(
+                                                    ui.ctx().clone(),
+                                                    &format!("Connecting ADB for '{inst_id}'..."),
+                                                    move |eng| match eng.adb_connect_instance(&inst_id) {
+                                                        Ok(res) => Ok((format!("ADB: {}", res.stdout.trim()), false)),
+                                                        Err(e) => Err(format!("ADB Connect: {e}")),
+                                                    },
+                                                );
+                                            }
                                             8 => self.phone_app = PhoneScreenApp::DeviceInfoHw,
                                             _ => {
                                                 if let Some(p) = &profile {
@@ -1513,24 +1653,36 @@ impl AslDesktopApp {
         let Some(inst) = self.current_instance().cloned() else {
             return;
         };
-        let Ok(current) = self.engine.get_spoof_profile(&inst.spoof_profile_id) else {
-            return;
+        let current = match self.engine.get_spoof_profile(&inst.spoof_profile_id) {
+            Ok(p) => p,
+            Err(e) => {
+                self.set_err(e.to_string());
+                return;
+            }
         };
-        let mut editable = if current.is_preset {
-            current.to_custom(
-                format!("custom-{}", inst.id),
-                format!("{} ({})", current.name, inst.name),
-            )
+        let shared_with_other = self
+            .instances
+            .iter()
+            .any(|other| other.id != inst.id && other.spoof_profile_id == current.id);
+        let mut editable = if current.is_preset || shared_with_other {
+            let unique_id = allocate_unique_custom_profile_id(&self.instances, &inst.id);
+            current.to_custom(unique_id, format!("{} ({})", current.name, inst.name))
         } else {
             current
         };
         editable.sensor.latitude_deg = lat;
         editable.sensor.longitude_deg = lon;
-        if let Ok(saved) = self.engine.save_custom_spoof_profile(editable) {
-            let _ = self.engine.apply_spoof_to_instance(&inst.id, &saved.id, false);
-            self.refresh_all();
-            self.step_sensors_now(false);
-            self.set_ok(format!("GPS spoofed to {lat:.4}, {lon:.4}"));
+        match self.engine.save_custom_spoof_profile(editable) {
+            Ok(saved) => {
+                if let Err(e) = self.engine.apply_spoof_to_instance(&inst.id, &saved.id, false) {
+                    self.set_err(e.to_string());
+                    return;
+                }
+                self.refresh_all();
+                self.step_sensors_now(false);
+                self.set_ok(format!("GPS spoofed to {lat:.4}, {lon:.4}"));
+            }
+            Err(e) => self.set_err(e.to_string()),
         }
     }
 
@@ -1796,7 +1948,11 @@ impl AslDesktopApp {
                 inst.shizuku.authorized_packages.len()
             ),
         };
-        let scroll_h = (ui.available_height() - 6.0).max(96.0);
+        if ui.small_button("Copy Output").clicked() {
+            ui.ctx().copy_text(body.clone());
+            self.set_ok("Copied terminal output to clipboard.");
+        }
+        let scroll_h = (ui.available_height() - 6.0).max(72.0);
         egui::ScrollArea::vertical().max_height(scroll_h).show(ui, |ui| {
             ui.add(
                 egui::TextEdit::multiline(&mut body.as_str())
@@ -1832,6 +1988,7 @@ impl AslDesktopApp {
             ),
         );
         kv_row(ui, "Barometer", &format!("{:.2} hPa", self.sensor_sample.pressure_hpa));
+        kv_row(ui, "Light / Prox", &format!("{:.1} lx / {:.1} cm", self.sensor_sample.light_lux, self.sensor_sample.proximity_cm));
         kv_row(
             ui,
             "GPS",
@@ -1841,9 +1998,14 @@ impl AslDesktopApp {
             ),
         );
         ui.add_space(6.0);
-        if ui.button("Inject Shake Impulse").clicked() {
-            self.step_sensors_now(true);
-        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Inject Shake Impulse").clicked() {
+                self.step_sensors_now(true);
+            }
+            if ui.button("+500ms Step").clicked() {
+                self.step_sensors_now(false);
+            }
+        });
     }
 
     fn draw_android_apk_app(&mut self, ui: &mut egui::Ui, inst: &InstanceConfig) {
@@ -1852,12 +2014,24 @@ impl AslDesktopApp {
         ui.add_space(6.0);
         if ui.button("Install / Stage APK").clicked() {
             let path = PathBuf::from(self.apk_install_path.trim());
-            match self.engine.stage_or_install_apk(&inst.id, &path) {
-                Ok(rep) => {
-                    self.refresh_all();
-                    self.set_ok(rep.message);
+            let inst_id = inst.id.clone();
+            if inst.adb.enabled {
+                self.spawn_bg_task(
+                    ui.ctx().clone(),
+                    &format!("Staging & installing APK on '{inst_id}'..."),
+                    move |eng| match eng.stage_or_install_apk(&inst_id, &path) {
+                        Ok(rep) => Ok((rep.message, true)),
+                        Err(e) => Err(e.to_string()),
+                    },
+                );
+            } else {
+                match self.engine.stage_or_install_apk(&inst.id, &path) {
+                    Ok(rep) => {
+                        self.refresh_all();
+                        self.set_ok(rep.message);
+                    }
+                    Err(e) => self.set_err(e.to_string()),
                 }
-                Err(e) => self.set_err(e.to_string()),
             }
         }
     }
@@ -1938,6 +2112,12 @@ impl AslDesktopApp {
                             paint_pill_badge(ui, inst.arch.as_str(), ACCENT_BLUE, false);
                             paint_pill_badge(
                                 ui,
+                                &format!(":{}", inst.adb.port),
+                                if inst.adb.enabled { ACCENT_CYAN } else { TEXT_MUTED },
+                                false,
+                            );
+                            paint_pill_badge(
+                                ui,
                                 inst.state.label(),
                                 if inst.state == InstanceState::Running {
                                     STATUS_GREEN
@@ -1990,7 +2170,7 @@ impl AslDesktopApp {
                         let mut changed = false;
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("CPU Cores").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.cpu_cores).range(1..=64)).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut inst.cpu_cores).range(1..=128)).changed();
                             ui.label(RichText::new("RAM (MB)").size(11.5).color(TEXT_MUTED));
                             changed |= ui.add(egui::DragValue::new(&mut inst.memory_mb).speed(256).range(512..=131072)).changed();
                             ui.label(RichText::new("Width").size(11.5).color(TEXT_MUTED));
@@ -2115,14 +2295,15 @@ impl AslDesktopApp {
                                 );
                                 ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0_f32, BORDER_GLASS));
                             }
-                            ui.painter().text(
+                            let tile_clip = ui.painter().with_clip_rect(r.shrink2(Vec2::new(8.0, 2.0)));
+                            tile_clip.text(
                                 Pos2::new(r.left() + 11.0, r.top() + 18.0),
                                 egui::Align2::LEFT_CENTER,
                                 &p.name,
                                 FontId::proportional(12.0),
                                 if active { Color32::WHITE } else { TEXT_PRIMARY },
                             );
-                            ui.painter().text(
+                            tile_clip.text(
                                 Pos2::new(r.left() + 11.0, r.top() + 37.0),
                                 egui::Align2::LEFT_CENTER,
                                 format!("{} • Android {}", p.build.soc_model, p.build.android_release),
@@ -2317,11 +2498,21 @@ impl AslDesktopApp {
                         ui.label("Extra Prop:");
                         ui.add(egui::TextEdit::singleline(&mut self.extra_prop_key).hint_text("ro.custom.key").desired_width(150.0));
                         ui.add(egui::TextEdit::singleline(&mut self.extra_prop_val).hint_text("value").desired_width(150.0));
-                        if ui.button("Add Extra Prop").clicked() && !self.extra_prop_key.trim().is_empty() {
-                            draft.extra_props.insert(self.extra_prop_key.trim().into(), self.extra_prop_val.trim().into());
-                            self.extra_prop_key.clear();
-                            self.extra_prop_val.clear();
-                            edited = true;
+                        if ui.button("Add Extra Prop").clicked() {
+                            let k = self.extra_prop_key.trim();
+                            let v = self.extra_prop_val.trim();
+                            if k.is_empty()
+                                || k.bytes().any(|b| b.is_ascii_whitespace())
+                                || k.contains(['\n', '\r', '=', '\'', '"', '\\', '$', ';'])
+                                || v.contains(['\n', '\r'])
+                            {
+                                self.set_err("Invalid extra prop: key must be non-empty without spaces, '=', quotes, '$', ';', or newlines.");
+                            } else {
+                                draft.extra_props.insert(k.to_string(), v.to_string());
+                                self.extra_prop_key.clear();
+                                self.extra_prop_val.clear();
+                                edited = true;
+                            }
                         }
                     });
                     if !draft.extra_props.is_empty() {
@@ -2644,10 +2835,15 @@ impl AslDesktopApp {
                     kv_row(ui, "Host adb CLI", if self.adb_probe.binary_found { "Installed" } else { "Not on PATH" });
                     ui.add_space(6.0);
                     if ui.button("Connect 127.0.0.1").clicked() {
-                        match self.engine.adb_connect_instance(&inst.id) {
-                            Ok(res) => self.set_ok(format!("ADB: {}", res.stdout.trim())),
-                            Err(e) => self.set_err(e.to_string()),
-                        }
+                        let inst_id = inst.id.clone();
+                        self.spawn_bg_task(
+                            ui.ctx().clone(),
+                            &format!("Connecting ADB for '{inst_id}'..."),
+                            move |eng| match eng.adb_connect_instance(&inst_id) {
+                                Ok(res) => Ok((format!("ADB: {}", res.stdout.trim()), false)),
+                                Err(e) => Err(e.to_string()),
+                            },
+                        );
                     }
                     if changed {
                         match self.engine.update_adb_settings(&inst.id, inst.adb.clone()) {
@@ -2761,10 +2957,15 @@ impl AslDesktopApp {
                         });
                     changed |= ui.checkbox(&mut inst.shizuku.auto_start, "Auto-start on Android boot").changed();
                     if ui.button("Trigger Shizuku via ADB").clicked() {
-                        match self.engine.shizuku_adb_start(&inst.id) {
-                            Ok(res) => self.set_ok(format!("Shizuku triggered: {}", res.stdout.trim())),
-                            Err(e) => self.set_err(e.to_string()),
-                        }
+                        let inst_id = inst.id.clone();
+                        self.spawn_bg_task(
+                            ui.ctx().clone(),
+                            &format!("Triggering Shizuku via ADB for '{inst_id}'..."),
+                            move |eng| match eng.shizuku_adb_start(&inst_id) {
+                                Ok(res) => Ok((format!("Shizuku triggered: {}", res.stdout.trim()), false)),
+                                Err(e) => Err(e.to_string()),
+                            },
+                        );
                     }
 
                     ui.separator();
@@ -2936,6 +3137,7 @@ impl AslDesktopApp {
 
 impl AslDesktopApp {
     pub fn ui_frame(&mut self, ctx: &egui::Context) {
+        self.poll_bg_events();
         self.draw_top_bar(ctx);
         self.draw_nav_rail(ctx);
         self.draw_status_footer(ctx);
@@ -3111,7 +3313,13 @@ mod tests {
             PhoneScreenApp::ApkInstaller,
         ];
 
-        for (w, h) in [(1100.0_f32, 720.0_f32), (1420.0_f32, 880.0_f32), (1920.0_f32, 1080.0_f32)] {
+        for (w, h) in [
+            (860.0_f32, 560.0_f32),
+            (920.0_f32, 620.0_f32),
+            (1100.0_f32, 720.0_f32),
+            (1420.0_f32, 880.0_f32),
+            (1920.0_f32, 1080.0_f32),
+        ] {
             for tab in tabs {
                 app.tab = tab;
                 let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
@@ -3143,7 +3351,9 @@ mod tests {
                         rects.telemetry
                     );
                     assert!(
-                        rects.bezel.width() >= 240.0 && rects.bezel.right() <= rects.stage.right() + 1.0,
+                        rects.bezel.width() >= 180.0
+                            && rects.bezel.right() <= rects.stage.right() + 1.0
+                            && rects.bezel.bottom() <= rects.stage.bottom() + 1.0,
                         "bezel bounds invalid at {w}x{h}: {:?} inside {:?}",
                         rects.bezel,
                         rects.stage
@@ -3161,24 +3371,37 @@ mod tests {
         app.randomize_draft_and_apply(&inst);
         assert_eq!(app.spoof_draft.as_ref().unwrap().build.model, "Custom-Draft-99");
 
-        // Test both portrait and landscape phone apps on Player Viewport
+        // Teleporting GPS on a clone sharing a custom profile must isolate the clone's profile
+        app.teleport_gps(48.8566, 2.3522);
+        let after_tp = app.current_instance().unwrap().clone();
+        let prof_before_clone = app.engine.get_spoof_profile(&after_tp.spoof_profile_id).unwrap();
+        let cloned = app.engine.clone_instance(&after_tp.id, "gps-clone", "GPS Clone").unwrap();
+        app.refresh_all();
+        app.select_instance(&cloned.id);
+        app.teleport_gps(35.6762, 139.6503);
+        let parent_after_clone_tp = app.engine.get_spoof_profile(&prof_before_clone.id).unwrap();
+        assert!((parent_after_clone_tp.sensor.latitude_deg - 48.8566).abs() < 0.001);
+
+        // Test both portrait and landscape phone apps on Player Viewport (including narrow 920x620)
         app.tab = NavTab::Player;
         app.show_gps_popup = true;
-        for _ in 0..2 {
-            for phone_app in phone_apps {
-                app.phone_app = phone_app;
-                let raw_input = egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1420.0, 880.0),
-                    )),
-                    ..Default::default()
-                };
-                let _ = ctx.run(raw_input, |ctx| {
-                    app.ui_frame(ctx);
-                });
+        for (w, h) in [(920.0_f32, 620.0_f32), (1420.0_f32, 880.0_f32)] {
+            for _ in 0..2 {
+                for phone_app in phone_apps {
+                    app.phone_app = phone_app;
+                    let raw_input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(w, h),
+                        )),
+                        ..Default::default()
+                    };
+                    let _ = ctx.run(raw_input, |ctx| {
+                        app.ui_frame(ctx);
+                    });
+                }
+                app.toggle_orientation();
             }
-            app.toggle_orientation();
         }
     }
 }

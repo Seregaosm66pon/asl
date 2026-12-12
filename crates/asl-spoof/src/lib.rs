@@ -322,6 +322,13 @@ impl SpoofProfile {
                 "radio.iin6 must be exactly 6 ASCII digits".into(),
             ));
         }
+        if !(5..=6).contains(&self.radio.mcc_mnc.len())
+            || !self.radio.mcc_mnc.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(SpoofError::Validation(
+                "radio.mcc_mnc must be 5 or 6 ASCII digits".into(),
+            ));
+        }
 
         self.radio.imei1 = generate_imei_from_tac(&self.radio.tac8, seed)?;
         self.radio.imei2 = generate_imei_from_tac(&self.radio.tac8, seed.wrapping_add(7919))?;
@@ -428,8 +435,13 @@ impl SpoofProfile {
         lines.push(format!("persist.asl.spoof.ad_id={}", self.ids.advertising_id));
 
         for (k, v) in &self.extra_props {
-            if !k.trim().is_empty() && !k.contains(['\n', '\r', '=']) && !v.contains(['\n', '\r']) {
-                lines.push(format!("{k}={v}"));
+            let kt = k.trim();
+            if !kt.is_empty()
+                && !kt.bytes().any(|b| b.is_ascii_whitespace())
+                && !kt.contains(['\n', '\r', '=', '\'', '"', '\\', '$', ';'])
+                && !v.contains(['\n', '\r'])
+            {
+                lines.push(format!("{kt}={v}"));
             }
         }
         lines.push(String::new());
@@ -467,17 +479,37 @@ impl SpoofProfile {
             ("build.manufacturer", self.build.manufacturer.as_str()),
             ("build.model", self.build.model.as_str()),
             ("build.device", self.build.device.as_str()),
+            ("build.board", self.build.board.as_str()),
             ("build.product", self.build.product.as_str()),
             ("build.hardware", self.build.hardware.as_str()),
+            ("build.platform", self.build.platform.as_str()),
             ("build.soc_model", self.build.soc_model.as_str()),
+            ("build.cpu_implementer_hex", self.build.cpu_implementer_hex.as_str()),
+            ("build.cpu_part_hex", self.build.cpu_part_hex.as_str()),
             ("build.android_release", self.build.android_release.as_str()),
             ("build.build_id", self.build.build_id.as_str()),
             ("build.incremental", self.build.incremental.as_str()),
+            ("build.security_patch", self.build.security_patch.as_str()),
             ("build.build_type", self.build.build_type.as_str()),
             ("build.build_tags", self.build.build_tags.as_str()),
+            ("build.bootloader", self.build.bootloader.as_str()),
+            ("build.radio_version", self.build.radio_version.as_str()),
             ("gpu.gl_vendor", self.gpu.gl_vendor.as_str()),
             ("gpu.gl_renderer", self.gpu.gl_renderer.as_str()),
+            ("gpu.gl_version", self.gpu.gl_version.as_str()),
+            ("gpu.egl_vendor", self.gpu.egl_vendor.as_str()),
+            ("gpu.vulkan_device_name", self.gpu.vulkan_device_name.as_str()),
+            ("gpu.vulkan_driver_version", self.gpu.vulkan_driver_version.as_str()),
+            ("radio.carrier_name", self.radio.carrier_name.as_str()),
+            ("radio.country_iso", self.radio.country_iso.as_str()),
+            ("radio.wifi_ssid", self.radio.wifi_ssid.as_str()),
+            ("ids.gsf_id", self.ids.gsf_id.as_str()),
+            ("ids.advertising_id", self.ids.advertising_id.as_str()),
             ("ids.serialno", self.ids.serialno.as_str()),
+            ("ids.boot_id", self.ids.boot_id.as_str()),
+            ("ids.drm_widevine_id", self.ids.drm_widevine_id.as_str()),
+            ("battery.health", self.battery.health.as_str()),
+            ("battery.technology", self.battery.technology.as_str()),
         ];
         for (field, val) in required_fields {
             if val.trim().is_empty() || val.contains(['\n', '\r']) {
@@ -485,6 +517,11 @@ impl SpoofProfile {
                     "{field} must be non-empty single-line text"
                 )));
             }
+        }
+        if self.build.fingerprint.contains(['\n', '\r']) {
+            return Err(SpoofError::Validation(
+                "build.fingerprint must be single-line text".into(),
+            ));
         }
         if !(21..=99).contains(&self.build.sdk_int) {
             return Err(SpoofError::Validation("build.sdk_int must be in 21..=99".into()));
@@ -538,11 +575,33 @@ impl SpoofProfile {
         if !self.sensor.longitude_deg.is_finite() || !(-180.0..=180.0).contains(&self.sensor.longitude_deg) {
             return Err(SpoofError::Validation("sensor.longitude_deg must be in -180..=180".into()));
         }
-        if !self.sensor.altitude_m.is_finite() || !self.sensor.speed_mps.is_finite() || !self.sensor.bearing_deg.is_finite() {
+        if !self.sensor.altitude_m.is_finite()
+            || !self.sensor.speed_mps.is_finite()
+            || !self.sensor.bearing_deg.is_finite()
+            || !self.sensor.accel_noise_std.is_finite()
+            || !self.sensor.gyro_noise_std.is_finite()
+            || !self.sensor.base_light_lux.is_finite()
+            || !self.sensor.base_pressure_hpa.is_finite()
+        {
             return Err(SpoofError::Validation("sensor numeric fields must be finite".into()));
         }
+        if self.sensor.accel_noise_std < 0.0
+            || self.sensor.gyro_noise_std < 0.0
+            || self.sensor.base_light_lux < 0.0
+            || self.sensor.speed_mps < 0.0
+            || self.sensor.base_pressure_hpa <= 100.0
+        {
+            return Err(SpoofError::Validation(
+                "sensor noise/light/speed must be >= 0 and base_pressure_hpa > 100".into(),
+            ));
+        }
         for (k, v) in &self.extra_props {
-            if k.trim().is_empty() || k.contains(['\n', '\r', '=']) || v.contains(['\n', '\r']) {
+            let kt = k.trim();
+            if kt.is_empty()
+                || kt.bytes().any(|b| b.is_ascii_whitespace())
+                || kt.contains(['\n', '\r', '=', '\'', '"', '\\', '$', ';'])
+                || v.contains(['\n', '\r'])
+            {
                 return Err(SpoofError::Validation(format!("invalid extra_props entry '{k}'")));
             }
         }
@@ -624,8 +683,13 @@ pub fn render_resetprop_from_props(props: &str) -> String {
             continue;
         }
         if let Some((k, v)) = line.split_once('=') {
-            let escaped = v.replace('\'', "'\\''");
-            out.push_str(&format!("apply_prop '{k}' '{escaped}'\n"));
+            let k_clean = k.trim();
+            if k_clean.is_empty() || k_clean.bytes().any(|b| b.is_ascii_whitespace()) {
+                continue;
+            }
+            let escaped_k = k_clean.replace('\'', "'\\''");
+            let escaped_v = v.replace('\'', "'\\''");
+            out.push_str(&format!("apply_prop '{escaped_k}' '{escaped_v}'\n"));
         }
     }
     out
@@ -1161,5 +1225,17 @@ mod tests {
         let mut bad_mac = p.clone();
         bad_mac.radio.wifi_mac = "00:00:00:00:00:00".into();
         assert!(matches!(bad_mac.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
+
+        let mut bad_inject = p.clone();
+        bad_inject.radio.carrier_name = "Carrier\nro.debuggable=1".into();
+        assert!(matches!(bad_inject.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
+
+        let mut bad_extra = p.clone();
+        bad_extra.extra_props.insert("bad key".into(), "1".into());
+        assert!(matches!(bad_extra.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
+
+        let mut bad_pressure = p.clone();
+        bad_pressure.sensor.base_pressure_hpa = f64::NAN;
+        assert!(matches!(bad_pressure.validate(HostArch::X86_64, 8, 8192), Err(SpoofError::Validation(_))));
     }
 }
