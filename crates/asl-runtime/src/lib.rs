@@ -1,19 +1,23 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use asl_adb_shizuku::{
-    generate_control_scripts, materialize_control_scripts, probe_host_adb, run_adb_args,
     build_adb_connect_args, build_adb_install_args, build_shizuku_adb_start_args,
-    AdbCommandResult, AdbProbeResult, ControlError, GeneratedControlScripts,
+    generate_control_scripts, materialize_control_scripts, probe_host_adb, run_adb_args,
+    run_adb_args_with_timeout, AdbCommandResult, AdbProbeResult, ControlError,
+    GeneratedControlScripts,
 };
 use asl_core::{
     validate_instance_id, validate_module_id, AdbSettings, CoreError, HostArch, InstanceConfig,
     InstancePaths, InstanceState, Orientation, RootSettings, ShizukuSettings,
 };
 use asl_ffi::{
-    launch_native_container, probe_host_environment, scan_emulator_leaks, stop_native_container,
-    ContainerLaunchResult, ContainerLaunchSpec, FfiError, HostProbe, LeakFinding, SensorSample,
+    is_native_container_alive, launch_native_container, probe_host_environment,
+    scan_emulator_leaks, stop_native_container, ContainerLaunchResult, ContainerLaunchSpec,
+    FfiError, HostProbe, LeakFinding, SensorSample,
 };
 use asl_modules::{
     audit_module_props, builtin_module_catalog, check_arch_compatibility, compose_lowerdirs,
@@ -934,7 +938,7 @@ impl AslEngine {
         }
 
         let args = build_adb_install_args(inst.adb.port, &staged_path)?;
-        match run_adb_args(&args) {
+        match run_adb_args_with_timeout(&args, Duration::from_secs(60)) {
             Ok(out) => {
                 self.append_log(
                     instance_id,
@@ -982,6 +986,8 @@ impl AslEngine {
     }
 }
 
+static RUNTIME_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+
 fn atomic_write_string(path: &Path, content: &str) -> Result<(), RuntimeError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -990,15 +996,39 @@ fn atomic_write_string(path: &Path, content: &str) -> Result<(), RuntimeError> {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let seq = RUNTIME_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
     fs::write(&tmp_path, content)?;
     if let Err(err) = fs::rename(&tmp_path, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp_path, path).inspect_err(|_| {
-                let _ = fs::remove_file(&tmp_path);
-            })?;
-        } else {
+        #[cfg(target_os = "windows")]
+        {
+            let mut last_err = err;
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(5));
+                match fs::rename(&tmp_path, path) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last_err = e,
+                }
+            }
+            if path.exists() {
+                let bak_path =
+                    path.with_file_name(format!(".{file_name}.{}.{seq}.bak", std::process::id()));
+                let _ = fs::remove_file(&bak_path);
+                if fs::rename(path, &bak_path).is_ok() {
+                    if let Err(e2) = fs::rename(&tmp_path, path) {
+                        let _ = fs::rename(&bak_path, path);
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(e2.into());
+                    }
+                    let _ = fs::remove_file(&bak_path);
+                    return Ok(());
+                }
+            }
+            let _ = fs::remove_file(&tmp_path);
+            return Err(last_err.into());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
             let _ = fs::remove_file(&tmp_path);
             return Err(err.into());
         }
@@ -1007,30 +1037,7 @@ fn atomic_write_string(path: &Path, content: &str) -> Result<(), RuntimeError> {
 }
 
 fn is_native_pid_alive(pid: i32) -> bool {
-    if pid <= 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let stat_path = format!("/proc/{pid}/stat");
-        match fs::read_to_string(stat_path) {
-            Ok(content) => {
-                if let Some(pos) = content.rfind(')') {
-                    let rest = content[pos + 1..].trim_start();
-                    if let Some(ch) = rest.chars().next() {
-                        return ch != 'Z' && ch != 'X';
-                    }
-                }
-                true
-            }
-            Err(_) => false,
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        false
-    }
+    is_native_container_alive(pid)
 }
 
 fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), RuntimeError> {

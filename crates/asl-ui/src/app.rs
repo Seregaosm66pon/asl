@@ -91,8 +91,12 @@ pub fn configure_theme(ctx: &egui::Context) {
 pub(crate) struct PlayerLayoutRects {
     pub stage: Rect,
     pub toolbar: Rect,
+    pub toolbar_frame: Rect,
     pub telemetry: Rect,
+    pub telemetry_frame: Rect,
     pub bezel: Rect,
+    pub phone_screen: Rect,
+    pub phone_nav: Rect,
 }
 
 enum BgEvent {
@@ -176,6 +180,7 @@ pub struct AslDesktopApp {
     bg_tx: Sender<BgEvent>,
     bg_rx: Receiver<BgEvent>,
     bg_busy: Option<String>,
+    drag_inst_draft: Option<InstanceConfig>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) last_player_rects: Option<PlayerLayoutRects>,
 }
@@ -252,6 +257,7 @@ impl AslDesktopApp {
             bg_tx,
             bg_rx,
             bg_busy: None,
+            drag_inst_draft: None,
             last_player_rects: None,
         };
         app.refresh_all();
@@ -678,19 +684,24 @@ impl AslDesktopApp {
                                 false,
                             );
                         }
-                        if inst.adb.enabled {
-                            paint_pill_badge(ui, &format!("ADB :{}", inst.adb.port), ACCENT_BLUE, false);
+                        if screen_w >= 1040.0 {
+                            if inst.adb.enabled {
+                                paint_pill_badge(ui, &format!("ADB :{}", inst.adb.port), ACCENT_BLUE, false);
+                            }
+                            if inst.root.enabled {
+                                paint_pill_badge(ui, "ROOT", STATUS_GREEN, false);
+                            }
+                            if inst.shizuku.enabled {
+                                paint_pill_badge(
+                                    ui,
+                                    if wide { "SHIZUKU" } else { "SHZ" },
+                                    ACCENT_CYAN,
+                                    false,
+                                );
+                            }
                         }
-                        if inst.root.enabled {
-                            paint_pill_badge(ui, "ROOT", STATUS_GREEN, false);
-                        }
-                        if inst.shizuku.enabled {
-                            paint_pill_badge(
-                                ui,
-                                if wide { "SHIZUKU" } else { "SHZ" },
-                                ACCENT_CYAN,
-                                false,
-                            );
+                        if self.bg_busy.is_some() {
+                            paint_pill_badge(ui, "ADB BUSY", STATUS_AMBER, true);
                         }
                     }
 
@@ -943,12 +954,24 @@ impl AslDesktopApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    let busy_msg = self.bg_busy.as_deref();
                     let (ok, msg) = &self.status_banner;
-                    let col = if *ok { STATUS_GREEN } else { STATUS_AMBER };
+                    let col = if busy_msg.is_some() {
+                        STATUS_AMBER
+                    } else if *ok {
+                        STATUS_GREEN
+                    } else {
+                        STATUS_AMBER
+                    };
                     let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                     ui.painter().circle_filled(dot_rect.center(), 3.5, col);
                     ui.add(
-                        egui::Label::new(RichText::new(msg).size(11.5).color(TEXT_PRIMARY)).truncate(),
+                        egui::Label::new(
+                            RichText::new(busy_msg.unwrap_or(msg.as_str()))
+                                .size(11.5)
+                                .color(TEXT_PRIMARY),
+                        )
+                        .truncate(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -981,10 +1004,11 @@ impl AslDesktopApp {
         let avail = full_rect.size();
         let gap = if avail.x >= 960.0 { 12.0_f32 } else { 8.0_f32 };
         let toolbar_w = if avail.x >= 1120.0 { 132.0_f32 } else { 112.0_f32 };
-        let max_tel = (avail.x - toolbar_w - gap * 2.0 - 220.0).max(180.0);
-        let telemetry_w = (avail.x * 0.28).clamp(180.0_f32.min(max_tel), max_tel.min(356.0));
-        let stage_w = (avail.x - toolbar_w - telemetry_w - gap * 2.0).max(200.0);
-        let stage_h = avail.y.max(360.0);
+        let min_stage = 190.0_f32.min((avail.x - toolbar_w - gap * 2.0 - 150.0).max(120.0));
+        let max_tel = (avail.x - toolbar_w - gap * 2.0 - min_stage).max(150.0);
+        let telemetry_w = (avail.x * 0.28).clamp(150.0_f32.min(max_tel), max_tel.min(356.0));
+        let stage_w = (avail.x - toolbar_w - telemetry_w - gap * 2.0).max(min_stage);
+        let stage_h = avail.y.max(200.0);
 
         let stage_rect = Rect::from_min_size(full_rect.min, Vec2::new(stage_w, stage_h));
         let toolbar_rect = Rect::from_min_size(
@@ -997,6 +1021,10 @@ impl AslDesktopApp {
         );
 
         let mut bezel_rect_recorded = stage_rect;
+        let mut phone_screen_recorded = stage_rect;
+        let mut phone_nav_recorded = stage_rect;
+        let mut toolbar_frame_recorded = toolbar_rect;
+        let mut telemetry_frame_recorded = telemetry_rect;
 
         // 1. BlueStacks-Inspired Device Stage
         ui.allocate_new_ui(
@@ -1053,8 +1081,8 @@ impl AslDesktopApp {
 
                 let aspect = (w_px as f32) / (h_px as f32).max(1.0);
                 let bezel_pad = 26.0_f32;
-                let max_h = (ui.available_height() - 10.0 - bezel_pad).max(160.0);
-                let max_w = (stage_rect.width() - 20.0 - bezel_pad).max(160.0);
+                let max_h = (ui.available_height() - 10.0 - bezel_pad).max(120.0);
+                let max_w = (stage_rect.width() - 20.0 - bezel_pad).max(120.0);
                 let (mut frame_w, mut frame_h) = if max_w / max_h > aspect {
                     (max_h * aspect, max_h)
                 } else {
@@ -1065,7 +1093,7 @@ impl AslDesktopApp {
                     frame_h = frame_h.clamp(320.0_f32.min(max_h), max_h);
                 } else {
                     frame_w = frame_w.clamp(280.0_f32.min(max_w), max_w);
-                    frame_h = frame_h.clamp(190.0_f32.min(max_h), max_h);
+                    frame_h = frame_h.clamp(220.0_f32.min(max_h), max_h);
                 }
 
                 // Center phone vertically inside remaining stage space
@@ -1084,6 +1112,7 @@ impl AslDesktopApp {
                         ui.set_max_size(Vec2::new(frame_w, frame_h));
 
                         let screen_rect = ui.available_rect_before_wrap();
+                        phone_screen_recorded = screen_rect;
                         let profile_id = profile.as_ref().map(|p| p.id.as_str()).unwrap_or("");
                         paint_phone_wallpaper(ui.painter(), screen_rect, 19.0, profile_id);
                         ui.painter().rect_stroke(
@@ -1171,26 +1200,32 @@ impl AslDesktopApp {
                                 ui.add_space(4.0);
 
                                 if !self.host_probe.is_linux {
+                                    let compact_banner = screen_rect.height() < 235.0;
                                     egui::Frame::none()
                                         .fill(Color32::from_rgba_unmultiplied(245, 158, 11, 22))
                                         .stroke(Stroke::new(1.0_f32, with_alpha(STATUS_AMBER, 130)))
                                         .rounding(8.0)
-                                        .inner_margin(Margin::symmetric(8.0, 5.0))
+                                        .inner_margin(Margin::symmetric(8.0, if compact_banner { 3.0 } else { 5.0 }))
                                         .show(ui, |ui| {
                                             ui.set_width(ui.available_width());
-                                            ui.label(
-                                                RichText::new(
-                                                    "Surface preview mode (Windows host) • Wayland DMA-BUF binds natively on Linux",
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(if compact_banner {
+                                                        "Preview mode (Windows) • Wayland DMA-BUF runs on Linux"
+                                                    } else {
+                                                        "Surface preview mode (Windows host) • Wayland DMA-BUF binds natively on Linux"
+                                                    })
+                                                    .size(if compact_banner { 9.2 } else { 9.8 })
+                                                    .color(Color32::from_rgb(252, 211, 77)),
                                                 )
-                                                .size(9.8)
-                                                .color(Color32::from_rgb(252, 211, 77)),
+                                                .truncate(),
                                             );
                                         });
-                                    ui.add_space(5.0);
+                                    ui.add_space(if compact_banner { 3.0 } else { 5.0 });
                                 }
 
-                                let nav_h = 34.0_f32;
-                                let content_h = (ui.available_height() - nav_h).max(115.0);
+                                let nav_h = 30.0_f32;
+                                let content_h = (ui.available_height() - nav_h).max(40.0);
                                 let landscape_mode = screen_rect.width() > screen_rect.height() * 1.15;
 
                                 ui.allocate_ui(Vec2::new(ui.available_width(), content_h), |ui| {
@@ -1271,7 +1306,7 @@ impl AslDesktopApp {
 
                                 // Bottom Android Navigation Pill
                                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                                    egui::Frame::none()
+                                    let nav_frame = egui::Frame::none()
                                         .fill(Color32::from_rgba_unmultiplied(10, 15, 26, 205))
                                         .stroke(Stroke::new(1.0_f32, BORDER_GLASS))
                                         .rounding(99.0)
@@ -1308,6 +1343,7 @@ impl AslDesktopApp {
                                                 }
                                             });
                                         });
+                                    phone_nav_recorded = nav_frame.response.rect;
                                 });
                             },
                         );
@@ -1323,14 +1359,16 @@ impl AslDesktopApp {
                 .max_rect(toolbar_rect)
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
-                egui::Frame::none()
+                let toolbar_resp = egui::Frame::none()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.0_f32, BORDER_GLASS))
                     .rounding(14.0)
                     .inner_margin(Margin::same(8.0))
                     .show(ui, |ui| {
-                        ui.set_width((toolbar_rect.width() - 16.0).max(96.0));
-                        ui.set_max_height((toolbar_rect.height() - 16.0).max(260.0));
+                        let inner_w = (toolbar_rect.width() - 16.0).max(1.0);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.set_max_height((toolbar_rect.height() - 16.0).max(1.0));
                         ui.label(
                             RichText::new("CONTROLS")
                                 .size(10.0)
@@ -1443,6 +1481,7 @@ impl AslDesktopApp {
                                 }
                             });
                     });
+                toolbar_frame_recorded = toolbar_resp.response.rect;
             },
         );
 
@@ -1452,24 +1491,27 @@ impl AslDesktopApp {
                 .max_rect(telemetry_rect)
                 .layout(Layout::top_down(Align::Min)),
             |ui| {
-                egui::Frame::none()
+                let telemetry_resp = egui::Frame::none()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.0_f32, BORDER_GLASS))
                     .rounding(14.0)
                     .inner_margin(Margin::same(12.0))
                     .show(ui, |ui| {
-                        ui.set_width((telemetry_rect.width() - 24.0).max(200.0));
-                        ui.set_max_height((telemetry_rect.height() - 24.0).max(320.0));
+                        let inner_w = (telemetry_rect.width() - 24.0).max(1.0);
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        ui.set_max_height((telemetry_rect.height() - 24.0).max(1.0));
                         egui::ScrollArea::vertical()
                             .id_salt("live_telemetry_scroll")
+                            .auto_shrink([false, true])
                             .show(ui, |ui| {
+                                ui.set_max_width(inner_w);
                                 ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Live Container Telemetry")
-                                            .strong()
-                                            .size(13.0)
-                                            .color(TEXT_PRIMARY),
-                                    );
+                                    let title = if telemetry_rect.width() >= 245.0 {
+                                        "Live Container Telemetry"
+                                    } else {
+                                        "Telemetry"
+                                    };
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         if active_leaks.is_empty() {
                                             paint_pill_badge(ui, "0 LEAKS", STATUS_GREEN, true);
@@ -1481,6 +1523,17 @@ impl AslDesktopApp {
                                                 true,
                                             );
                                         }
+                                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(title)
+                                                        .strong()
+                                                        .size(13.0)
+                                                        .color(TEXT_PRIMARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
                                     });
                                 });
                                 ui.add_space(6.0);
@@ -1625,14 +1678,21 @@ impl AslDesktopApp {
                                             .size(11.5),
                                     );
                                 } else {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for m in &inst.enabled_module_ids {
-                                            paint_pill_badge(ui, m, STATUS_GREEN, true);
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 4.0;
+                                        for (idx, m) in inst.enabled_module_ids.iter().enumerate() {
+                                            paint_pill_badge(
+                                                ui,
+                                                &format!("#{} {m}", idx + 1),
+                                                STATUS_GREEN,
+                                                true,
+                                            );
                                         }
                                     });
                                 }
                             });
                     });
+                telemetry_frame_recorded = telemetry_resp.response.rect;
             },
         );
 
@@ -1644,8 +1704,12 @@ impl AslDesktopApp {
         self.last_player_rects = Some(PlayerLayoutRects {
             stage: stage_rect,
             toolbar: toolbar_rect,
+            toolbar_frame: toolbar_frame_recorded,
             telemetry: telemetry_rect,
+            telemetry_frame: telemetry_frame_recorded,
             bezel: bezel_rect_recorded,
+            phone_screen: phone_screen_recorded,
+            phone_nav: phone_nav_recorded,
         });
     }
 
@@ -2013,7 +2077,12 @@ impl AslDesktopApp {
         ui.add(egui::TextEdit::singleline(&mut self.apk_install_path).desired_width(f32::INFINITY));
         ui.add_space(6.0);
         if ui.button("Install / Stage APK").clicked() {
-            let path = PathBuf::from(self.apk_install_path.trim());
+            let trimmed = self.apk_install_path.trim().to_string();
+            if trimmed.is_empty() {
+                self.set_err("Enter a path to an .apk file first.");
+                return;
+            }
+            let path = PathBuf::from(trimmed);
             let inst_id = inst.id.clone();
             if inst.adb.enabled {
                 self.spawn_bg_task(
@@ -2091,7 +2160,16 @@ impl AslDesktopApp {
             ui.add_space(10.0);
 
             let insts = self.instances.clone();
-            for mut inst in insts {
+            for stored_inst in insts {
+                let mut inst = if self
+                    .drag_inst_draft
+                    .as_ref()
+                    .is_some_and(|d| d.id == stored_inst.id)
+                {
+                    self.drag_inst_draft.clone().unwrap_or(stored_inst)
+                } else {
+                    stored_inst
+                };
                 let selected = inst.id == self.selected_instance_id;
                 let border = if selected {
                     with_alpha(ACCENT_CYAN, 175)
@@ -2168,19 +2246,32 @@ impl AslDesktopApp {
                         ui.separator();
                         ui.add_space(6.0);
                         let mut changed = false;
+                        let mut any_dragged = false;
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("CPU Cores").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.cpu_cores).range(1..=128)).changed();
+                            let r = ui.add(egui::DragValue::new(&mut inst.cpu_cores).range(1..=128));
+                            changed |= r.changed() || r.drag_stopped();
+                            any_dragged |= r.dragged();
                             ui.label(RichText::new("RAM (MB)").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.memory_mb).speed(256).range(512..=131072)).changed();
+                            let r = ui.add(egui::DragValue::new(&mut inst.memory_mb).speed(256).range(512..=131072));
+                            changed |= r.changed() || r.drag_stopped();
+                            any_dragged |= r.dragged();
                             ui.label(RichText::new("Width").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.display.width).range(320..=7680)).changed();
+                            let r = ui.add(egui::DragValue::new(&mut inst.display.width).range(320..=7680));
+                            changed |= r.changed() || r.drag_stopped();
+                            any_dragged |= r.dragged();
                             ui.label(RichText::new("Height").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.display.height).range(320..=7680)).changed();
+                            let r = ui.add(egui::DragValue::new(&mut inst.display.height).range(320..=7680));
+                            changed |= r.changed() || r.drag_stopped();
+                            any_dragged |= r.dragged();
                             ui.label(RichText::new("DPI").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.display.dpi).range(120..=800)).changed();
+                            let r = ui.add(egui::DragValue::new(&mut inst.display.dpi).range(120..=800));
+                            changed |= r.changed() || r.drag_stopped();
+                            any_dragged |= r.dragged();
                             ui.label(RichText::new("Hz").size(11.5).color(TEXT_MUTED));
-                            changed |= ui.add(egui::DragValue::new(&mut inst.display.refresh_hz).range(30..=240)).changed();
+                            let r = ui.add(egui::DragValue::new(&mut inst.display.refresh_hz).range(30..=240));
+                            changed |= r.changed() || r.drag_stopped();
+                            any_dragged |= r.dragged();
                             egui::ComboBox::from_id_salt(format!("orient_{}", inst.id))
                                 .selected_text(match inst.display.orientation {
                                     Orientation::Portrait => "Portrait",
@@ -2201,7 +2292,10 @@ impl AslDesktopApp {
                             changed |= ui.checkbox(&mut inst.rootless_user_ns, "Rootless user_ns").changed();
                         });
 
-                        if changed {
+                        if any_dragged {
+                            self.drag_inst_draft = Some(inst.clone());
+                        } else if changed {
+                            self.drag_inst_draft = None;
                             if let Err(e) = self.engine.update_instance(inst.clone()) {
                                 self.set_err(e.to_string());
                             } else {
@@ -2577,11 +2671,20 @@ impl AslDesktopApp {
 
             ui.add_space(10.0);
             card(ui, "3. Generated Hardware & Prop Previews (C++ Synthesized)", |ui| {
-                if self.spoof_leaks.is_empty() {
-                    paint_pill_badge(ui, "0 EMULATOR LEAKS DETECTED", STATUS_GREEN, true);
-                } else {
-                    paint_pill_badge(ui, "EMULATOR LEAK WARNING", STATUS_RED, true);
-                }
+                ui.horizontal_wrapped(|ui| {
+                    if self.spoof_leaks.is_empty() {
+                        paint_pill_badge(ui, "0 EMULATOR LEAKS DETECTED", STATUS_GREEN, true);
+                    } else {
+                        paint_pill_badge(ui, "EMULATOR LEAK WARNING", STATUS_RED, true);
+                    }
+                    if let Some(draft) = &self.spoof_draft {
+                        match draft.validate(inst.arch, inst.cpu_cores, inst.memory_mb) {
+                            Ok(()) => paint_pill_badge(ui, "DRAFT VALID", STATUS_GREEN, false),
+                            Err(asl_spoof::SpoofError::LeakDetected(_)) => {}
+                            Err(e) => paint_pill_badge(ui, &format!("CHECK: {e}"), STATUS_AMBER, false),
+                        }
+                    }
+                });
                 for f in &self.spoof_leaks {
                     ui.label(
                         RichText::new(format!("[{}] line {}: {} -> {}", f.severity, f.line, f.token, f.raw))
@@ -2729,7 +2832,8 @@ impl AslDesktopApp {
                 }
 
                 for m in self.modules.clone() {
-                    let enabled = inst.enabled_module_ids.contains(&m.meta.id);
+                    let priority_pos = inst.enabled_module_ids.iter().position(|id| id == &m.meta.id);
+                    let enabled = priority_pos.is_some();
                     ui.horizontal(|ui| {
                         let mut chk = enabled;
                         if ui.checkbox(&mut chk, "").changed() {
@@ -2744,6 +2848,9 @@ impl AslDesktopApp {
                                 }
                                 Err(e) => self.set_err(e.to_string()),
                             }
+                        }
+                        if let Some(idx) = priority_pos {
+                            paint_pill_badge(ui, &format!("#{}", idx + 1), ACCENT_CYAN, false);
                         }
                         ui.label(RichText::new(&m.meta.name).strong().color(TEXT_PRIMARY));
                         paint_pill_badge(ui, &m.meta.id, TEXT_MUTED, false);
@@ -2869,6 +2976,7 @@ impl AslDesktopApp {
                     changed |= ui.checkbox(&mut inst.root.enabled, "Enable Root Access").changed();
                     ui.label("Root Engine:");
                     egui::ComboBox::from_id_salt("root_mode_cb")
+                        .width(ui.available_width())
                         .selected_text(inst.root.mode.label())
                         .show_ui(ui, |ui| {
                             changed |= ui.selectable_value(&mut inst.root.mode, RootMode::KernelSuNative, RootMode::KernelSuNative.label()).changed();
@@ -2877,6 +2985,7 @@ impl AslDesktopApp {
                         });
                     ui.label("Superuser Policy:");
                     egui::ComboBox::from_id_salt("su_policy_cb")
+                        .width(ui.available_width())
                         .selected_text(inst.root.policy.label())
                         .show_ui(ui, |ui| {
                             changed |= ui.selectable_value(&mut inst.root.policy, SuPolicy::Allowlist, SuPolicy::Allowlist.label()).changed();
@@ -2950,6 +3059,7 @@ impl AslDesktopApp {
                     changed |= ui.checkbox(&mut inst.shizuku.enabled, "Enable Shizuku Service").changed();
                     ui.label("Shizuku Backend Mode:");
                     egui::ComboBox::from_id_salt("shizuku_mode_cb")
+                        .width(ui.available_width())
                         .selected_text(inst.shizuku.mode.label())
                         .show_ui(ui, |ui| {
                             changed |= ui.selectable_value(&mut inst.shizuku.mode, ShizukuMode::RootBacked, ShizukuMode::RootBacked.label()).changed();
@@ -3340,15 +3450,23 @@ mod tests {
                         rects.toolbar
                     );
                     assert!(
-                        rects.toolbar.right() < rects.telemetry.left(),
-                        "toolbar overlaps telemetry at {w}x{h}: {:?} vs {:?}",
-                        rects.toolbar,
+                        rects.toolbar_frame.right() <= rects.telemetry_frame.left() + 1.0,
+                        "toolbar frame overlaps telemetry frame at {w}x{h}: {:?} vs {:?}",
+                        rects.toolbar_frame,
+                        rects.telemetry_frame
+                    );
+                    assert!(
+                        rects.telemetry_frame.right() <= w + 1.0
+                            && rects.telemetry_frame.width() <= rects.telemetry.width() + 1.0,
+                        "telemetry frame overflows viewport at {w}x{h}: {:?} vs {:?}",
+                        rects.telemetry_frame,
                         rects.telemetry
                     );
                     assert!(
-                        rects.telemetry.right() <= w + 1.0,
-                        "telemetry overflows viewport at {w}x{h}: {:?}",
-                        rects.telemetry
+                        rects.telemetry_frame.bottom() <= h + 1.0 && rects.stage.bottom() <= h + 1.0,
+                        "player panels overflow viewport height at {w}x{h}: {:?} / {:?}",
+                        rects.stage,
+                        rects.telemetry_frame
                     );
                     assert!(
                         rects.bezel.width() >= 180.0
@@ -3357,6 +3475,12 @@ mod tests {
                         "bezel bounds invalid at {w}x{h}: {:?} inside {:?}",
                         rects.bezel,
                         rects.stage
+                    );
+                    assert!(
+                        rects.phone_nav.bottom() <= rects.phone_screen.bottom() + 1.0,
+                        "phone nav bar overflows phone screen at {w}x{h}: {:?} vs {:?}",
+                        rects.phone_nav,
+                        rects.phone_screen
                     );
                 }
             }
@@ -3399,6 +3523,18 @@ mod tests {
                     let _ = ctx.run(raw_input, |ctx| {
                         app.ui_frame(ctx);
                     });
+                    let rects = app.last_player_rects.expect("player layout rects recorded");
+                    assert!(
+                        rects.telemetry_frame.right() <= w + 1.0,
+                        "telemetry frame overflows {w}x{h} on {phone_app:?}: {:?}",
+                        rects.telemetry_frame
+                    );
+                    assert!(
+                        rects.phone_nav.bottom() <= rects.phone_screen.bottom() + 1.0,
+                        "phone nav overflows phone screen at {w}x{h} on {phone_app:?}: {:?} vs {:?}",
+                        rects.phone_nav,
+                        rects.phone_screen
+                    );
                 }
                 app.toggle_orientation();
             }

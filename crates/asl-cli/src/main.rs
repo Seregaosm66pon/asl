@@ -345,6 +345,13 @@ enum SettingsCmd {
     },
 }
 
+macro_rules! print_json {
+    ($val:expr) => {{
+        let s = serde_json::to_string_pretty($val).map_err(|e| e.to_string())?;
+        println!("{s}");
+    }};
+}
+
 fn run(cli: Cli) -> Result<(), String> {
     let data_dir = cli.data_dir.unwrap_or_else(default_data_dir);
     let engine = AslEngine::open(&data_dir).map_err(|e| e.to_string())?;
@@ -359,7 +366,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     "host_probe": probe,
                     "adb_probe": adb,
                 });
-                println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+                print_json!(&payload);
             } else {
                 println!("ASL Native Runtime: {}", asl_ffi::native_version());
                 println!("Host Arch:          {}", probe.host_arch);
@@ -380,7 +387,7 @@ fn run(cli: Cli) -> Result<(), String> {
             InstanceCmd::List => {
                 let list = engine.list_instances().map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&list).unwrap());
+                    print_json!(&list);
                 } else if list.is_empty() {
                     println!("No instances found in {}", engine.data_root().display());
                 } else {
@@ -413,19 +420,19 @@ fn run(cli: Cli) -> Result<(), String> {
                     .create_instance(&id, &name, resolved_arch, &preset)
                     .map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&inst).unwrap());
+                    print_json!(&inst);
                 } else {
                     println!("Created instance '{}' ({}) using preset '{}'", inst.id, inst.name, inst.spoof_profile_id);
                 }
             }
             InstanceCmd::Inspect { id } => {
                 let inst = engine.get_instance(&id).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&inst).unwrap());
+                print_json!(&inst);
             }
             InstanceCmd::Prepare { id } => {
                 let prep = engine.prepare_runtime(&id).map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&prep).unwrap());
+                    print_json!(&prep);
                 } else {
                     println!("Prepared runtime for '{}'", prep.instance_id);
                     println!("  spoof.prop:  {}", prep.paths.spoof_props_path.display());
@@ -439,11 +446,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             InstanceCmd::Preflight { id } => {
                 let res = engine.preflight_instance(&id).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+                print_json!(&res);
             }
             InstanceCmd::Start { id } => {
                 let res = engine.start_instance(&id).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&res).unwrap());
+                print_json!(&res);
             }
             InstanceCmd::Stop { id } => {
                 let inst = engine.stop_instance(&id).map_err(|e| e.to_string())?;
@@ -451,11 +458,11 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             InstanceCmd::Clone { source_id, new_id, name } => {
                 let inst = engine.clone_instance(&source_id, &new_id, &name).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&inst).unwrap());
+                print_json!(&inst);
             }
             InstanceCmd::InstallApk { id, path } => {
                 let rep = engine.stage_or_install_apk(&id, &path).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+                print_json!(&rep);
             }
             InstanceCmd::Delete { id } => {
                 engine.delete_instance(&id).map_err(|e| e.to_string())?;
@@ -470,7 +477,7 @@ fn run(cli: Cli) -> Result<(), String> {
             SpoofCmd::Presets => {
                 let list = engine.list_spoof_profiles().map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&list).unwrap());
+                    print_json!(&list);
                 } else {
                     for p in list {
                         println!(
@@ -482,7 +489,7 @@ fn run(cli: Cli) -> Result<(), String> {
             }
             SpoofCmd::Show { id } => {
                 let p = engine.get_spoof_profile(&id).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&p).unwrap());
+                print_json!(&p);
             }
             SpoofCmd::CreateCustom(args) => {
                 let CreateCustomArgs {
@@ -536,7 +543,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 if let Some(v) = lat { custom.sensor.latitude_deg = v; }
                 if let Some(v) = lon { custom.sensor.longitude_deg = v; }
                 let saved = engine.save_custom_spoof_profile(custom).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&saved).unwrap());
+                print_json!(&saved);
             }
             SpoofCmd::Delete { id } => {
                 engine.delete_custom_spoof_profile(&id).map_err(|e| e.to_string())?;
@@ -553,7 +560,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     .randomize_instance_spoof_ids(&instance, seed)
                     .map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&profile).unwrap());
+                    print_json!(&profile);
                 } else {
                     println!("Randomized IDs for '{instance}' -> profile '{}':", profile.id);
                     println!("  IMEI1:      {}", profile.radio.imei1);
@@ -566,7 +573,7 @@ fn run(cli: Cli) -> Result<(), String> {
             SpoofCmd::Audit { instance } => {
                 let prep = engine.prepare_runtime(&instance).map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&prep.leak_findings).unwrap());
+                    print_json!(&prep.leak_findings);
                 } else if prep.leak_findings.is_empty() {
                     println!("0 emulator signature leaks detected for '{instance}'.");
                 } else {
@@ -584,7 +591,7 @@ fn run(cli: Cli) -> Result<(), String> {
             ModuleCmd::List => {
                 let mods = engine.list_modules().map_err(|e| e.to_string())?;
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&mods).unwrap());
+                    print_json!(&mods);
                 } else if mods.is_empty() {
                     println!("No modules installed.");
                 } else {
@@ -599,7 +606,7 @@ fn run(cli: Cli) -> Result<(), String> {
             ModuleCmd::Catalog => {
                 let cat = engine.catalog_modules();
                 if cli.json {
-                    println!("{}", serde_json::to_string_pretty(&cat).unwrap());
+                    print_json!(&cat);
                 } else {
                     for t in cat {
                         println!("{:<24} | {:<34} | {}", t.id, t.name, t.category);
@@ -641,7 +648,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let conflicts = engine
                     .check_instance_module_conflicts(&instance)
                     .map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&conflicts).unwrap());
+                print_json!(&conflicts);
             }
             ModuleCmd::Remove { module_id } => {
                 engine.remove_module(&module_id).map_err(|e| e.to_string())?;
@@ -666,7 +673,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let updated = engine
                     .update_adb_settings(&args.instance, inst.adb)
                     .map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&updated.adb).unwrap());
+                print_json!(&updated.adb);
             }
             SettingsCmd::Root(args) => {
                 let mut inst = engine.get_instance(&args.instance).map_err(|e| e.to_string())?;
@@ -702,7 +709,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 let updated = engine
                     .update_root_settings(&args.instance, inst.root)
                     .map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&updated.root).unwrap());
+                print_json!(&updated.root);
             }
             SettingsCmd::Shizuku(args) => {
                 let mut inst = engine.get_instance(&args.instance).map_err(|e| e.to_string())?;
@@ -725,18 +732,18 @@ fn run(cli: Cli) -> Result<(), String> {
                 let updated = engine
                     .update_shizuku_settings(&args.instance, inst.shizuku)
                     .map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&updated.shizuku).unwrap());
+                print_json!(&updated.shizuku);
             }
             SettingsCmd::Artifacts { instance } => {
                 let prep = engine.prepare_runtime(&instance).map_err(|e| e.to_string())?;
-                println!("{}", serde_json::to_string_pretty(&prep.scripts).unwrap());
+                print_json!(&prep.scripts);
             }
         },
         Commands::Sensors { instance, tick_ms, shake } => {
             let sample = engine
                 .step_instance_sensors(&instance, tick_ms, shake)
                 .map_err(|e| e.to_string())?;
-            println!("{}", serde_json::to_string_pretty(&sample).unwrap());
+            print_json!(&sample);
         }
     }
 

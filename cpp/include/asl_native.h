@@ -150,6 +150,7 @@ int32_t asl_launch_native_container(
     const AslContainerLaunchSpec* spec,
     AslContainerLaunchResult* out_result
 );
+int32_t asl_is_native_container_alive(int32_t child_pid);
 int32_t asl_stop_native_container(int32_t child_pid);
 
 void asl_free_string(char* ptr);

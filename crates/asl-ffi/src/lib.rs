@@ -174,6 +174,7 @@ pub mod sys {
             out_result: *mut AslContainerLaunchResult,
         ) -> i32;
 
+        pub fn asl_is_native_container_alive(child_pid: i32) -> i32;
         pub fn asl_stop_native_container(child_pid: i32) -> i32;
         pub fn asl_free_string(ptr: *mut c_char);
     }
@@ -686,6 +687,10 @@ pub fn launch_native_container(spec: &ContainerLaunchSpec) -> Result<ContainerLa
         binder_allocated: raw_res.binder_allocated != 0,
         message,
     })
+}
+
+pub fn is_native_container_alive(child_pid: i32) -> bool {
+    unsafe { sys::asl_is_native_container_alive(child_pid) != 0 }
 }
 
 pub fn stop_native_container(child_pid: i32) -> Result<(), FfiError> {

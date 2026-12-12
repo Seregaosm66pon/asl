@@ -231,7 +231,7 @@ Created native container 'rog' (x86_64, Wayland DMA-BUF 165Hz)
 IMEI 1 (Luhn OK): 355129114820194
 ICCID (Luhn OK):  8901247739104829104
 Wi-Fi MAC:        02:8A:4C:91:F0:3B
-Fingerprint:      asus/WW_AI2501/ASUS_AI2501:15/AQ3A.240812.002:user/release-keys
+Fingerprint:      asus/WW_AI2501/ASUS_AI2501:15/AQ3A.240812.002/35.1810.1810.149:user/release-keys
 
 <span class="cmd">$</span> asl spoof audit rog
 <span class="ok">PASS: 0 emulator leak tokens across props, cpuinfo, meminfo</span>`,
@@ -247,8 +247,8 @@ Generated: init.asl.rc, su_policy.json, asl-spoof.prop
 
 const LEAK_TOKENS = [
   "goldfish", "ranchu", "qemu", "vbox", "bluestacks", "bstk", "nox", "ldplayer",
-  "memu", "genymotion", "waydroid", "sdk_gphone", "generic_x86", "test-keys",
-  "ro.debuggable=1", "ro.kernel.qemu=1",
+  "memu", "genymotion", "androvm", "ttvm", "microvirt", "waydroid", "sdk_gphone",
+  "generic_x86", "test-keys", "ro.debuggable=1", "ro.kernel.qemu=1",
 ];
 
 function containsNoxArtifact(lower) {

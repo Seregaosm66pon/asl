@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use asl_core::{validate_module_id, CoreError, HostArch};
 use asl_ffi::{scan_emulator_leaks, FfiError, LeakFinding};
@@ -239,6 +240,20 @@ pub fn parse_system_prop(text: &str) -> BTreeMap<String, String> {
     props
 }
 
+static MODULE_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn read_capped_string(path: &Path, max_bytes: u64, label: &str) -> Result<String, ModuleError> {
+    let f = fs::File::open(path)?;
+    let mut text = String::new();
+    f.take(max_bytes + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > max_bytes {
+        return Err(ModuleError::InvalidArchive(format!(
+            "{label} exceeds {max_bytes} bytes limit"
+        )));
+    }
+    Ok(text)
+}
+
 fn atomic_write_string(path: &Path, content: &str) -> Result<(), ModuleError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -247,15 +262,39 @@ fn atomic_write_string(path: &Path, content: &str) -> Result<(), ModuleError> {
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file");
-    let tmp_path = path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+    let seq = MODULE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
     fs::write(&tmp_path, content)?;
     if let Err(err) = fs::rename(&tmp_path, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            fs::rename(&tmp_path, path).inspect_err(|_| {
-                let _ = fs::remove_file(&tmp_path);
-            })?;
-        } else {
+        #[cfg(target_os = "windows")]
+        {
+            let mut last_err = err;
+            for _ in 0..3 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                match fs::rename(&tmp_path, path) {
+                    Ok(()) => return Ok(()),
+                    Err(e) => last_err = e,
+                }
+            }
+            if path.exists() {
+                let bak_path =
+                    path.with_file_name(format!(".{file_name}.{}.{seq}.bak", std::process::id()));
+                let _ = fs::remove_file(&bak_path);
+                if fs::rename(path, &bak_path).is_ok() {
+                    if let Err(e2) = fs::rename(&tmp_path, path) {
+                        let _ = fs::rename(&bak_path, path);
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(e2.into());
+                    }
+                    let _ = fs::remove_file(&bak_path);
+                    return Ok(());
+                }
+            }
+            let _ = fs::remove_file(&tmp_path);
+            return Err(last_err.into());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
             let _ = fs::remove_file(&tmp_path);
             return Err(err.into());
         }
@@ -264,10 +303,11 @@ fn atomic_write_string(path: &Path, content: &str) -> Result<(), ModuleError> {
 }
 
 fn swap_staged_dir(staging_dir: &Path, install_dir: &Path, module_id: &str) -> Result<(), ModuleError> {
+    let seq = MODULE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
     let backup_dir = install_dir
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(format!(".backup-{module_id}-{}", std::process::id()));
+        .join(format!(".backup-{module_id}-{}-{seq}", std::process::id()));
     if backup_dir.exists() {
         fs::remove_dir_all(&backup_dir)?;
     }
@@ -397,7 +437,7 @@ fn scan_installed_dir(install_dir: &Path, meta: &mut ModuleMeta) -> Result<(Vec<
     meta.has_system_overlay = !overlay_paths.is_empty();
 
     let system_props = if meta.has_system_prop {
-        let txt = fs::read_to_string(install_dir.join("system.prop"))?;
+        let txt = read_capped_string(&install_dir.join("system.prop"), 4 * 1024 * 1024, "system.prop")?;
         parse_system_prop(&txt)
     } else {
         BTreeMap::new()
@@ -466,69 +506,89 @@ impl ModuleStore {
 
         validate_module_id(&tpl.id)?;
         let install_dir = self.root_dir.join(&tpl.id);
-        if install_dir.exists() {
-            fs::remove_dir_all(&install_dir)?;
+        let seq = MODULE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging_dir = self
+            .root_dir
+            .join(format!(".staging-{}-{}-{seq}", tpl.id, std::process::id()));
+        if staging_dir.exists() {
+            fs::remove_dir_all(&staging_dir)?;
         }
-        fs::create_dir_all(&install_dir)?;
+        fs::create_dir_all(&staging_dir)?;
 
-        let module_prop = format!(
-            "id={}\nname={}\nversion={}\nversionCode={}\nauthor={}\ndescription={}\nminMagisk=26000\n",
-            tpl.id, tpl.name, tpl.version, tpl.version_code, tpl.author, tpl.description
-        );
-        fs::write(install_dir.join("module.prop"), &module_prop)?;
+        let write_result: Result<String, ModuleError> = (|| {
+            let module_prop = format!(
+                "id={}\nname={}\nversion={}\nversionCode={}\nauthor={}\ndescription={}\nminMagisk=26000\n",
+                tpl.id, tpl.name, tpl.version, tpl.version_code, tpl.author, tpl.description
+            );
+            fs::write(staging_dir.join("module.prop"), &module_prop)?;
 
-        if !tpl.system_props.is_empty() {
-            let mut prop_text = String::new();
-            for (k, v) in &tpl.system_props {
-                prop_text.push_str(&format!("{k}={v}\n"));
+            if !tpl.system_props.is_empty() {
+                let mut prop_text = String::new();
+                for (k, v) in &tpl.system_props {
+                    prop_text.push_str(&format!("{k}={v}\n"));
+                }
+                fs::write(staging_dir.join("system.prop"), prop_text)?;
             }
-            fs::write(install_dir.join("system.prop"), prop_text)?;
-        }
 
-        match tpl.id.as_str() {
-            "bindhosts-asl" => {
-                let etc = install_dir.join("system").join("etc");
-                fs::create_dir_all(&etc)?;
-                fs::write(
-                    etc.join("hosts"),
-                    "127.0.0.1 localhost\n::1 localhost\n0.0.0.0 doubleclick.net\n0.0.0.0 app-measurement.com\n",
-                )?;
+            match tpl.id.as_str() {
+                "bindhosts-asl" => {
+                    let etc = staging_dir.join("system").join("etc");
+                    fs::create_dir_all(&etc)?;
+                    fs::write(
+                        etc.join("hosts"),
+                        "127.0.0.1 localhost\n::1 localhost\n0.0.0.0 doubleclick.net\n0.0.0.0 app-measurement.com\n",
+                    )?;
+                }
+                "zygisk-next-asl" => {
+                    let z = staging_dir.join("zygisk");
+                    fs::create_dir_all(&z)?;
+                    fs::write(z.join("asl_zygisk.conf"), "api=4\nnative_bridge=true\n")?;
+                    fs::write(
+                        staging_dir.join("service.sh"),
+                        "#!/system/bin/sh\n# ASL Zygisk Next service hook\n",
+                    )?;
+                }
+                "lsposed-compat-asl" => {
+                    let z = staging_dir.join("zygisk");
+                    fs::create_dir_all(&z)?;
+                    fs::write(z.join("lsposed.conf"), "framework=lsposed\nscope=dynamic\n")?;
+                    fs::write(
+                        staging_dir.join("service.sh"),
+                        "#!/system/bin/sh\n# ASL LSPosed compat startup\n",
+                    )?;
+                }
+                "shamiko-hide-asl" => {
+                    fs::write(
+                        staging_dir.join("post-fs-data.sh"),
+                        "#!/system/bin/sh\n# ASL Shamiko mount namespace isolation\n",
+                    )?;
+                    fs::write(
+                        staging_dir.join("sepolicy.rule"),
+                        "allow init su process transition\n",
+                    )?;
+                }
+                "play-integrity-fix-asl" => {
+                    fs::write(
+                        staging_dir.join("post-fs-data.sh"),
+                        "#!/system/bin/sh\n# ASL PlayIntegrityFix property sanitization\n",
+                    )?;
+                }
+                _ => {}
             }
-            "zygisk-next-asl" => {
-                let z = install_dir.join("zygisk");
-                fs::create_dir_all(&z)?;
-                fs::write(z.join("asl_zygisk.conf"), "api=4\nnative_bridge=true\n")?;
-                fs::write(
-                    install_dir.join("service.sh"),
-                    "#!/system/bin/sh\n# ASL Zygisk Next service hook\n",
-                )?;
+            Ok(module_prop)
+        })();
+
+        let module_prop = match write_result {
+            Ok(mp) => mp,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
             }
-            "lsposed-compat-asl" => {
-                let z = install_dir.join("zygisk");
-                fs::create_dir_all(&z)?;
-                fs::write(z.join("lsposed.conf"), "framework=lsposed\nscope=dynamic\n")?;
-                fs::write(
-                    install_dir.join("service.sh"),
-                    "#!/system/bin/sh\n# ASL LSPosed compat startup\n",
-                )?;
-            }
-            "shamiko-hide-asl" => {
-                fs::write(
-                    install_dir.join("post-fs-data.sh"),
-                    "#!/system/bin/sh\n# ASL Shamiko mount namespace isolation\n",
-                )?;
-                fs::write(
-                    install_dir.join("sepolicy.rule"),
-                    "allow init su process transition\n",
-                )?;
-            }
-            "play-integrity-fix-asl" => {
-                fs::write(
-                    install_dir.join("post-fs-data.sh"),
-                    "#!/system/bin/sh\n# ASL PlayIntegrityFix property sanitization\n",
-                )?;
-            }
-            _ => {}
+        };
+
+        if let Err(err) = swap_staged_dir(&staging_dir, &install_dir, &tpl.id) {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
         }
 
         let mut meta = parse_module_prop(&module_prop)?;
@@ -567,19 +627,23 @@ impl ModuleStore {
                 return Err(ModuleError::UnsafePath(format!("symlink not permitted: {}", entry.name())));
             }
             let safe_rel = sanitize_zip_rel_path(entry.name())?;
-            if prop_entry_rel.is_none()
-                && !entry.is_dir()
+            if !entry.is_dir()
                 && safe_rel.file_name().and_then(|s| s.to_str()) == Some("module.prop")
             {
                 let depth = safe_rel.components().count();
-                if depth <= 2 {
+                let prefer_shallower = prop_entry_rel
+                    .as_ref()
+                    .is_none_or(|prev| depth < prev.components().count());
+                if depth <= 2 && prefer_shallower {
+                    let mut candidate_text = String::new();
                     let mut limited = entry.take(MAX_MODULE_PROP_BYTES + 1);
-                    limited.read_to_string(&mut prop_text)?;
-                    if prop_text.len() as u64 > MAX_MODULE_PROP_BYTES {
+                    limited.read_to_string(&mut candidate_text)?;
+                    if candidate_text.len() as u64 > MAX_MODULE_PROP_BYTES {
                         return Err(ModuleError::InvalidArchive(
                             "module.prop exceeds 1 MiB maximum size".into(),
                         ));
                     }
+                    prop_text = candidate_text;
                     prop_entry_rel = Some(safe_rel);
                 }
             }
@@ -598,7 +662,10 @@ impl ModuleStore {
 
         let mut meta = parse_module_prop(&prop_text)?;
         let install_dir = self.root_dir.join(&meta.id);
-        let staging_dir = self.root_dir.join(format!(".staging-{}", meta.id));
+        let seq = MODULE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staging_dir = self
+            .root_dir
+            .join(format!(".staging-{}-{}-{seq}", meta.id, std::process::id()));
         if staging_dir.exists() {
             fs::remove_dir_all(&staging_dir)?;
         }
@@ -681,7 +748,7 @@ impl ModuleStore {
                 src_dir.display()
             )));
         }
-        let prop_text = fs::read_to_string(&prop_file)?;
+        let prop_text = read_capped_string(&prop_file, 1024 * 1024, "module.prop")?;
         let mut meta = parse_module_prop(&prop_text)?;
         let install_dir = self.root_dir.join(&meta.id);
         let same_dir = match (fs::canonicalize(&install_dir), fs::canonicalize(src_dir)) {
@@ -689,7 +756,10 @@ impl ModuleStore {
             _ => install_dir == src_dir,
         };
         if !same_dir {
-            let staging_dir = self.root_dir.join(format!(".staging-{}", meta.id));
+            let seq = MODULE_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+            let staging_dir = self
+                .root_dir
+                .join(format!(".staging-{}-{}-{seq}", meta.id, std::process::id()));
             if staging_dir.exists() {
                 fs::remove_dir_all(&staging_dir)?;
             }
@@ -947,5 +1017,96 @@ mod tests {
             store.import_zip(&huge_prop_zip),
             Err(ModuleError::InvalidArchive(_))
         ));
+
+        // Root module.prop (depth 1) must win over nested example/module.prop (depth 2) appearing earlier
+        let nested_first_zip = tmp.path().join("nested_first.zip");
+        create_test_zip(
+            &nested_first_zip,
+            &[
+                ("example/module.prop", "id=wrong_example\nname=Wrong\n"),
+                ("module.prop", "id=real_root_mod\nname=Real Root\n"),
+                ("system/etc/custom.conf", "ok=1\n"),
+            ],
+        );
+        let real_root = store.import_zip(&nested_first_zip).unwrap();
+        assert_eq!(real_root.meta.id, "real_root_mod");
+        assert!(real_root.overlay_paths.contains(&"system/etc/custom.conf".to_string()));
+
+        // Multi-entry >256 MiB deflate ZIP bomb must be stopped cleanly and staging cleaned up
+        let seed_zip = tmp.path().join("seed_64m.zip");
+        {
+            let f = fs::File::create(&seed_zip).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated)
+                .compression_level(Some(1));
+            w.start_file("blob.bin", opts).unwrap();
+            let zeros = vec![0u8; 64 * 1024 * 1024];
+            w.write_all(&zeros).unwrap();
+            w.finish().unwrap();
+        }
+        let bomb_zip = tmp.path().join("bomb.zip");
+        {
+            let mut seed_arch = ZipArchive::new(fs::File::open(&seed_zip).unwrap()).unwrap();
+            let f = fs::File::create(&bomb_zip).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("module.prop", opts).unwrap();
+            w.write_all(b"id=bomb_mod\nname=Bomb\n").unwrap();
+            for i in 0..5 {
+                let entry = seed_arch.by_index(0).unwrap();
+                w.raw_copy_file_rename(entry, format!("system/blob_{i}.bin")).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        assert!(matches!(
+            store.import_zip(&bomb_zip),
+            Err(ModuleError::InvalidArchive(_))
+        ));
+        assert!(store.list().unwrap().iter().all(|m| m.meta.id != "bomb_mod"));
+
+        // Forged-header >256 MiB ZIP bomb (declared size patched to 10 bytes) must still be rejected by actual_total_bytes
+        let forged_bomb_zip = tmp.path().join("forged_bomb.zip");
+        {
+            let mut raw = Vec::new();
+            {
+                let cursor = std::io::Cursor::new(&mut raw);
+                let mut w = zip::ZipWriter::new(cursor);
+                let opts = SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .compression_level(Some(1));
+                w.start_file("module.prop", opts).unwrap();
+                w.write_all(b"id=forged_bomb_mod\nname=Forged\n").unwrap();
+                w.start_file("system/payload.bin", opts).unwrap();
+                let chunk = vec![0u8; 1024 * 1024];
+                for _ in 0..257 {
+                    w.write_all(&chunk).unwrap();
+                }
+                w.finish().unwrap();
+            }
+            let target_sz = (257u32 * 1024 * 1024).to_le_bytes();
+            let forged_sz = 10u32.to_le_bytes();
+            let mut patched = 0usize;
+            for i in 0..raw.len().saturating_sub(30) {
+                if &raw[i..i + 4] == b"PK\x03\x04" && raw[i + 22..i + 26] == target_sz {
+                    raw[i + 22..i + 26].copy_from_slice(&forged_sz);
+                    patched += 1;
+                } else if &raw[i..i + 4] == b"PK\x01\x02" && raw[i + 24..i + 28] == target_sz {
+                    raw[i + 24..i + 28].copy_from_slice(&forged_sz);
+                    patched += 1;
+                }
+            }
+            assert!(patched >= 2, "expected local and central headers patched, got {patched}");
+            fs::write(&forged_bomb_zip, &raw).unwrap();
+        }
+        {
+            let mut arch = ZipArchive::new(fs::File::open(&forged_bomb_zip).unwrap()).unwrap();
+            assert_eq!(arch.by_name("system/payload.bin").unwrap().size(), 10);
+        }
+        assert!(matches!(
+            store.import_zip(&forged_bomb_zip),
+            Err(ModuleError::InvalidArchive(_))
+        ));
+        assert!(store.list().unwrap().iter().all(|m| m.meta.id != "forged_bomb_mod"));
     }
 }

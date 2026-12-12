@@ -189,6 +189,9 @@ static void test_probe_and_container_guard() {
     bad_host.hostname = "bad host";
     ASL_CHECK(asl_launch_native_container(&bad_host, &res) == ASL_ERR_INVALID_ARG);
 
+    ASL_CHECK(asl_is_native_container_alive(0) == 0);
+    ASL_CHECK(asl_is_native_container_alive(-5) == 0);
+    ASL_CHECK(asl_is_native_container_alive(999999) == 0);
     ASL_CHECK(asl_stop_native_container(0) == ASL_ERR_INVALID_ARG);
     ASL_CHECK(asl_stop_native_container(-5) == ASL_ERR_INVALID_ARG);
 }

@@ -366,19 +366,21 @@ fn run_command_with_timeout(
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
 
-    let out_handle = std::thread::spawn(move || {
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut r) = stdout_pipe {
             let _ = r.read_to_end(&mut buf);
         }
-        buf
+        let _ = out_tx.send(buf);
     });
-    let err_handle = std::thread::spawn(move || {
+    let (err_tx, err_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(mut r) = stderr_pipe {
             let _ = r.read_to_end(&mut buf);
         }
-        buf
+        let _ = err_tx.send(buf);
     });
 
     let deadline = Instant::now() + timeout;
@@ -402,8 +404,13 @@ fn run_command_with_timeout(
         }
     }
 
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
+    let drain_wait = if timed_out {
+        Duration::from_millis(150)
+    } else {
+        Duration::from_millis(500)
+    };
+    let stdout = out_rx.recv_timeout(drain_wait).unwrap_or_default();
+    let stderr = err_rx.recv_timeout(drain_wait).unwrap_or_default();
     Ok(TimedCommandOutput {
         status,
         stdout,
@@ -432,18 +439,42 @@ pub fn probe_host_adb() -> AdbProbeResult {
                 devices_output,
             }
         }
-        _ => AdbProbeResult {
+        Ok(out) => AdbProbeResult {
+            binary_found: true,
+            version_line: if out.timed_out {
+                "adb found on PATH, but `adb version` timed out".into()
+            } else {
+                format!(
+                    "adb found on PATH, exited with {:?}",
+                    out.status.and_then(|s| s.code())
+                )
+            },
+            devices_output: String::new(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => AdbProbeResult {
             binary_found: false,
             version_line: "adb not installed on host PATH".into(),
+            devices_output: String::new(),
+        },
+        Err(e) => AdbProbeResult {
+            binary_found: false,
+            version_line: format!("adb probe failed: {e}"),
             devices_output: String::new(),
         },
     }
 }
 
 pub fn run_adb_args(args: &[String]) -> Result<AdbCommandResult, ControlError> {
+    run_adb_args_with_timeout(args, Duration::from_secs(5))
+}
+
+pub fn run_adb_args_with_timeout(
+    args: &[String],
+    timeout: Duration,
+) -> Result<AdbCommandResult, ControlError> {
     let mut cmd = Command::new("adb");
     cmd.args(args);
-    let output = run_command_with_timeout(&mut cmd, Duration::from_secs(5)).map_err(|e| {
+    let output = run_command_with_timeout(&mut cmd, timeout).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ControlError::AdbBinaryMissing
         } else {
@@ -456,7 +487,7 @@ pub fn run_adb_args(args: &[String]) -> Result<AdbCommandResult, ControlError> {
     if output.timed_out {
         return Err(ControlError::AdbCommandFailed {
             code: None,
-            stderr: "adb command timed out after 5s".into(),
+            stderr: format!("adb command timed out after {}s", timeout.as_secs().max(1)),
         });
     }
     let success = output.status.is_some_and(|s| s.success());
@@ -548,5 +579,30 @@ mod tests {
         assert!(scripts_no_tls
             .init_asl_rc
             .contains("setprop persist.adb.tls_server.enable 0"));
+    }
+
+    #[test]
+    fn command_timeout_returns_promptly_on_stalled_subprocess() {
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping -n 10 127.0.0.1 >nul"]);
+            c
+        };
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 10"]);
+            c
+        };
+
+        let start = Instant::now();
+        let out = run_command_with_timeout(&mut cmd, Duration::from_millis(180)).unwrap();
+        assert!(out.timed_out);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "timed-out subprocess took too long: {:?}",
+            start.elapsed()
+        );
     }
 }

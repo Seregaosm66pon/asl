@@ -512,13 +512,13 @@ impl SpoofProfile {
             ("battery.technology", self.battery.technology.as_str()),
         ];
         for (field, val) in required_fields {
-            if val.trim().is_empty() || val.contains(['\n', '\r']) {
+            if val.trim().is_empty() || val.contains(['\n', '\r', '\0']) {
                 return Err(SpoofError::Validation(format!(
                     "{field} must be non-empty single-line text"
                 )));
             }
         }
-        if self.build.fingerprint.contains(['\n', '\r']) {
+        if self.build.fingerprint.contains(['\n', '\r', '\0']) {
             return Err(SpoofError::Validation(
                 "build.fingerprint must be single-line text".into(),
             ));
@@ -599,8 +599,8 @@ impl SpoofProfile {
             let kt = k.trim();
             if kt.is_empty()
                 || kt.bytes().any(|b| b.is_ascii_whitespace())
-                || kt.contains(['\n', '\r', '=', '\'', '"', '\\', '$', ';'])
-                || v.contains(['\n', '\r'])
+                || kt.contains(['\n', '\r', '\0', '=', '\'', '"', '\\', '$', ';'])
+                || v.contains(['\n', '\r', '\0'])
             {
                 return Err(SpoofError::Validation(format!("invalid extra_props entry '{k}'")));
             }

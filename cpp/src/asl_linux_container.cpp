@@ -487,9 +487,13 @@ int32_t asl_launch_native_container(
 
     int err_pipe[2] = {-1, -1};
     if (::pipe(err_pipe) != 0) {
+        int saved_errno = errno;
+        if (cgroup_ready) {
+            ::rmdir(cg_dir.c_str());
+        }
         out_result->status_code = ASL_ERR_IO;
         copy_cstr(out_result->message, sizeof(out_result->message),
-                  std::string("pipe() failed: ") + std::strerror(errno));
+                  std::string("pipe() failed: ") + std::strerror(saved_errno));
         return ASL_ERR_IO;
     }
     ::fcntl(err_pipe[0], F_SETFD, FD_CLOEXEC);
@@ -645,9 +649,28 @@ int32_t asl_launch_native_container(
             const std::string b_src = "/dev/binderfs/asl-" + id + "-binder";
             const std::string hb_src = "/dev/binderfs/asl-" + id + "-hwbinder";
             const std::string vb_src = "/dev/binderfs/asl-" + id + "-vndbinder";
-            bind_mount_file_rw(b_src.c_str(), merged + "/dev/binder");
-            bind_mount_file_rw(hb_src.c_str(), merged + "/dev/hwbinder");
-            bind_mount_file_rw(vb_src.c_str(), merged + "/dev/vndbinder");
+            if (!bind_mount_file_rw(b_src.c_str(), merged + "/dev/binder") ||
+                !bind_mount_file_rw(hb_src.c_str(), merged + "/dev/hwbinder") ||
+                !bind_mount_file_rw(vb_src.c_str(), merged + "/dev/vndbinder")) {
+                write_pipe_err(err_pipe[1], ASL_ERR_IO,
+                               std::string("binderfs RW bind-mount failed: ") + std::strerror(errno));
+                ::close(err_pipe[1]);
+                ::_exit(123);
+            }
+        } else if (probe.legacy_binder_available) {
+            if (path_exists("/dev/binder") &&
+                !bind_mount_file_rw("/dev/binder", merged + "/dev/binder")) {
+                write_pipe_err(err_pipe[1], ASL_ERR_IO,
+                               std::string("legacy /dev/binder RW bind-mount failed: ") + std::strerror(errno));
+                ::close(err_pipe[1]);
+                ::_exit(123);
+            }
+            if (path_exists("/dev/hwbinder")) {
+                (void)bind_mount_file_rw("/dev/hwbinder", merged + "/dev/hwbinder");
+            }
+            if (path_exists("/dev/vndbinder")) {
+                (void)bind_mount_file_rw("/dev/vndbinder", merged + "/dev/vndbinder");
+            }
         }
 
         if (spec->cpuinfo_path != nullptr && path_exists(spec->cpuinfo_path)) {
@@ -717,12 +740,49 @@ int32_t asl_launch_native_container(
         return child_err.status_code;
     }
 
+    if (got == 0) {
+        int st = 0;
+        pid_t w = ::waitpid(pid, &st, WNOHANG);
+        if (w == pid || (w < 0 && errno == ECHILD && !process_alive_non_zombie(pid))) {
+            if (cgroup_ready) {
+                ::rmdir(cg_dir.c_str());
+            }
+            out_result->status_code = ASL_ERR_IO;
+            copy_cstr(out_result->message, sizeof(out_result->message),
+                      "Container monitor process exited prematurely before /init exec");
+            return ASL_ERR_IO;
+        }
+    }
+
     out_result->status_code = ASL_OK;
     out_result->child_pid = static_cast<int32_t>(pid);
     out_result->binder_allocated = binder_ok;
     copy_cstr(out_result->message, sizeof(out_result->message),
               "Zero-emulation Android container launched");
     return ASL_OK;
+#endif
+}
+
+int32_t asl_is_native_container_alive(int32_t child_pid) {
+    if (child_pid <= 0) {
+        return 0;
+    }
+#ifndef __linux__
+    return 0;
+#else
+    pid_t pid = static_cast<pid_t>(child_pid);
+    int status = 0;
+    pid_t w = ::waitpid(pid, &status, WNOHANG);
+    if (w == pid) {
+        return 0;
+    }
+    if (w == 0) {
+        return 1;
+    }
+    if (errno == ECHILD) {
+        return process_alive_non_zombie(pid) ? 1 : 0;
+    }
+    return process_alive_non_zombie(pid) ? 1 : 0;
 #endif
 }
 
